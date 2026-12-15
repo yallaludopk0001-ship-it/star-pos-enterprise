@@ -1,3 +1,4 @@
+
 package com.starpos.enterprise;
 
 import android.app.Activity;
@@ -6,12 +7,14 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.widget.*;
 import android.database.Cursor;
+import android.text.TextWatcher;
+import android.text.Editable;
 
 public class ProductActivity extends Activity {
 
     ProductDatabaseHelper database;
 
-    EditText sku, name, purchase, sale, quantity, minStock;
+    EditText sku, name, purchase, sale, quantity, minStock, search;
     LinearLayout productList;
 
     @Override
@@ -35,6 +38,38 @@ public class ProductActivity extends Activity {
         title.setTextColor(Color.rgb(20,50,90));
         title.setGravity(Gravity.CENTER);
         layout.addView(title);
+
+        // SEARCH PRODUCT
+
+        TextView searchTitle = new TextView(this);
+        searchTitle.setText("SEARCH PRODUCTS");
+        searchTitle.setTextSize(18);
+        searchTitle.setTextColor(Color.rgb(20,50,90));
+        searchTitle.setPadding(0,20,0,5);
+        layout.addView(searchTitle);
+
+        search = addInput(layout, "Search by Name or Product Code");
+
+        search.addTextChangedListener(new TextWatcher() {
+
+            @Override
+            public void beforeTextChanged(
+                CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(
+                CharSequence s, int start, int before, int count) {
+
+                loadProducts(s.toString());
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+
+        // PRODUCT FORM
 
         sku = addInput(layout, "Auto Product Code");
         sku.setFocusable(false);
@@ -81,7 +116,6 @@ public class ProductActivity extends Activity {
     }
 
     void updateNextCode() {
-
         sku.setText(database.getNextProductCode());
     }
 
@@ -89,20 +123,11 @@ public class ProductActivity extends Activity {
 
         try {
 
-            String productName =
-                name.getText().toString().trim();
-
-            String purchaseText =
-                purchase.getText().toString().trim();
-
-            String saleText =
-                sale.getText().toString().trim();
-
-            String quantityText =
-                quantity.getText().toString().trim();
-
-            String minStockText =
-                minStock.getText().toString().trim();
+            String productName = name.getText().toString().trim();
+            String purchaseText = purchase.getText().toString().trim();
+            String saleText = sale.getText().toString().trim();
+            String quantityText = quantity.getText().toString().trim();
+            String minStockText = minStock.getText().toString().trim();
 
             if (productName.isEmpty()
                 || purchaseText.isEmpty()
@@ -110,32 +135,21 @@ public class ProductActivity extends Activity {
                 || quantityText.isEmpty()
                 || minStockText.isEmpty()) {
 
-                Toast.makeText(this,
-                    "Fill all fields",
+                Toast.makeText(this, "Fill all fields",
                     Toast.LENGTH_SHORT).show();
-
                 return;
             }
 
-            double purchasePrice =
-                Double.parseDouble(purchaseText);
-
-            double salePrice =
-                Double.parseDouble(saleText);
-
-            int stock =
-                Integer.parseInt(quantityText);
-
-            int minimum =
-                Integer.parseInt(minStockText);
+            double purchasePrice = Double.parseDouble(purchaseText);
+            double salePrice = Double.parseDouble(saleText);
+            int stock = Integer.parseInt(quantityText);
+            int minimum = Integer.parseInt(minStockText);
 
             if (purchasePrice < 0 || salePrice < 0
                 || stock < 0 || minimum < 0) {
 
-                Toast.makeText(this,
-                    "Values cannot be negative",
+                Toast.makeText(this, "Values cannot be negative",
                     Toast.LENGTH_SHORT).show();
-
                 return;
             }
 
@@ -149,16 +163,13 @@ public class ProductActivity extends Activity {
 
             if (code == null) {
 
-                Toast.makeText(this,
-                    "Product save failed",
+                Toast.makeText(this, "Product save failed",
                     Toast.LENGTH_SHORT).show();
-
                 updateNextCode();
                 return;
             }
 
-            Toast.makeText(this,
-                "Product saved: " + code,
+            Toast.makeText(this, "Product saved: " + code,
                 Toast.LENGTH_SHORT).show();
 
             name.setText("");
@@ -168,35 +179,52 @@ public class ProductActivity extends Activity {
             minStock.setText("");
 
             updateNextCode();
+            search.setText("");
 
             loadProducts();
 
         } catch (NumberFormatException e) {
 
-            Toast.makeText(this,
-                "Enter valid prices and quantities",
+            Toast.makeText(this, "Enter valid prices and quantities",
                 Toast.LENGTH_SHORT).show();
         }
     }
 
     void loadProducts() {
+        loadProducts("");
+    }
+
+    void loadProducts(String keyword) {
 
         productList.removeAllViews();
 
         Cursor cursor = database.getAllProducts();
 
+        int found = 0;
+
         try {
 
             while (cursor.moveToNext()) {
 
+                String code = cursor.getString(
+                    cursor.getColumnIndexOrThrow("sku")
+                );
+
+                String productName = cursor.getString(
+                    cursor.getColumnIndexOrThrow("name")
+                );
+
+                String query = keyword.trim().toLowerCase();
+
+                if (!code.toLowerCase().contains(query)
+                    && !productName.toLowerCase().contains(query)) {
+                    continue;
+                }
+
+                found++;
+
                 String item =
-                    cursor.getString(
-                        cursor.getColumnIndexOrThrow("sku")
-                    )
-                    + " - "
-                    + cursor.getString(
-                        cursor.getColumnIndexOrThrow("name")
-                    )
+                    code + " - " + productName
                     + "\nStock: "
                     + cursor.getInt(
                         cursor.getColumnIndexOrThrow("quantity")
@@ -212,13 +240,32 @@ public class ProductActivity extends Activity {
                 row.setTextSize(16);
                 row.setTextColor(Color.DKGRAY);
                 row.setPadding(12,15,12,15);
+                row.setBackgroundColor(Color.WHITE);
 
-                productList.addView(row);
+                LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    );
+
+                params.setMargins(0,5,0,5);
+
+                productList.addView(row, params);
             }
 
         } finally {
-
             cursor.close();
+        }
+
+        if (found == 0) {
+
+            TextView empty = new TextView(this);
+            empty.setText("No Products Found");
+            empty.setTextSize(16);
+            empty.setTextColor(Color.GRAY);
+            empty.setPadding(12,20,12,20);
+
+            productList.addView(empty);
         }
     }
 
