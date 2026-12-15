@@ -50,7 +50,6 @@ public class ProductActivity extends Activity {
         search = addInput(layout, "Search by Name or Code");
 
         search.addTextChangedListener(new TextWatcher() {
-
             @Override
             public void beforeTextChanged(
                 CharSequence s, int start, int count, int after) {}
@@ -80,7 +79,7 @@ public class ProductActivity extends Activity {
         layout.addView(add);
 
         TextView heading = new TextView(this);
-        heading.setText("PRODUCT LIST - TAP TO EDIT");
+        heading.setText("PRODUCT LIST - TAP TO MANAGE");
         heading.setTextSize(20);
         heading.setTextColor(Color.rgb(20,50,90));
         heading.setPadding(0,25,0,10);
@@ -99,12 +98,10 @@ public class ProductActivity extends Activity {
     }
 
     EditText addInput(LinearLayout layout, String hint) {
-
         EditText input = new EditText(this);
         input.setHint(hint);
         input.setSingleLine(true);
         layout.addView(input);
-
         return input;
     }
 
@@ -113,9 +110,7 @@ public class ProductActivity extends Activity {
     }
 
     void saveProduct() {
-
         try {
-
             String productName = name.getText().toString().trim();
             String p = purchase.getText().toString().trim();
             String s = sale.getText().toString().trim();
@@ -124,7 +119,6 @@ public class ProductActivity extends Activity {
 
             if (productName.isEmpty() || p.isEmpty()
                 || s.isEmpty() || q.isEmpty() || m.isEmpty()) {
-
                 Toast.makeText(this, "Fill all fields",
                     Toast.LENGTH_SHORT).show();
                 return;
@@ -165,7 +159,6 @@ public class ProductActivity extends Activity {
             loadProducts(search.getText().toString());
 
         } catch (NumberFormatException e) {
-
             Toast.makeText(this, "Enter valid values",
                 Toast.LENGTH_SHORT).show();
         }
@@ -176,15 +169,12 @@ public class ProductActivity extends Activity {
     }
 
     void loadProducts(String keyword) {
-
         productList.removeAllViews();
 
         Cursor cursor = database.getAllProducts();
-
         int found = 0;
 
         try {
-
             while (cursor.moveToNext()) {
 
                 int id = cursor.getInt(
@@ -222,7 +212,7 @@ public class ProductActivity extends Activity {
                     code + " - " + productName
                     + "\nStock: " + stock
                     + " | Sale Price: Rs. " + price
-                    + "\nTap to Edit"
+                    + "\nTap to Manage"
                 );
 
                 row.setTextSize(16);
@@ -237,7 +227,6 @@ public class ProductActivity extends Activity {
                     );
 
                 params.setMargins(0,5,0,5);
-
                 productList.addView(row, params);
 
                 row.setOnClickListener(v ->
@@ -250,7 +239,6 @@ public class ProductActivity extends Activity {
         }
 
         if (found == 0) {
-
             TextView empty = new TextView(this);
             empty.setText("No Products Found");
             empty.setTextSize(16);
@@ -328,6 +316,7 @@ public class ProductActivity extends Activity {
             .setView(dialogScroll)
             .setPositiveButton("UPDATE", null)
             .setNegativeButton("CANCEL", null)
+            .setNeutralButton("DELETE", null)
             .create();
 
         dialog.setOnShowListener(d -> {
@@ -336,7 +325,6 @@ public class ProductActivity extends Activity {
                 .setOnClickListener(v -> {
 
                 try {
-
                     String n = editName.getText().toString().trim();
                     String p = editPurchase.getText().toString().trim();
                     String s = editSale.getText().toString().trim();
@@ -345,7 +333,6 @@ public class ProductActivity extends Activity {
 
                     if (n.isEmpty() || p.isEmpty() || s.isEmpty()
                         || q.isEmpty() || m.isEmpty()) {
-
                         Toast.makeText(this, "Fill all fields",
                             Toast.LENGTH_SHORT).show();
                         return;
@@ -367,7 +354,6 @@ public class ProductActivity extends Activity {
                     );
 
                     if (result > 0) {
-
                         Toast.makeText(this, "Product Updated",
                             Toast.LENGTH_SHORT).show();
 
@@ -375,16 +361,44 @@ public class ProductActivity extends Activity {
                         loadProducts(search.getText().toString());
 
                     } else {
-
                         Toast.makeText(this, "Update Failed",
                             Toast.LENGTH_SHORT).show();
                     }
 
                 } catch (NumberFormatException e) {
-
                     Toast.makeText(this, "Enter valid values",
                         Toast.LENGTH_SHORT).show();
                 }
+            });
+
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setOnClickListener(v -> {
+
+                new AlertDialog.Builder(this)
+                    .setTitle("DELETE PRODUCT?")
+                    .setMessage(
+                        "Are you sure you want to delete:\n"
+                        + code + " - " + oldName
+                        + "\n\nThis action cannot be undone."
+                    )
+                    .setPositiveButton("YES, DELETE", (confirm, which) -> {
+
+                        int result = database.deleteProduct(id);
+
+                        if (result > 0) {
+                            Toast.makeText(this, "Product Deleted",
+                                Toast.LENGTH_SHORT).show();
+
+                            dialog.dismiss();
+                            loadProducts(search.getText().toString());
+
+                        } else {
+                            Toast.makeText(this, "Delete Failed",
+                                Toast.LENGTH_SHORT).show();
+                        }
+                    })
+                    .setNegativeButton("CANCEL", null)
+                    .show();
             });
         });
 
@@ -393,11 +407,9 @@ public class ProductActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-
         if (database != null) {
             database.close();
         }
-
         super.onDestroy();
     }
 }
