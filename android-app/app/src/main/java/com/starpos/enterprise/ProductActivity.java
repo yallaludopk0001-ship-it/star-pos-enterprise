@@ -1,3 +1,4 @@
+
 package com.starpos.enterprise;
 
 import android.app.Activity;
@@ -6,7 +7,6 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.widget.*;
 import android.database.Cursor;
-import android.text.InputType;
 
 public class ProductActivity extends Activity {
 
@@ -30,18 +30,22 @@ public class ProductActivity extends Activity {
         scroll.addView(layout);
 
         TextView title = new TextView(this);
-        title.setText("STAR POS - PRODUCTS");
+        title.setText("STAR POS - Products");
         title.setTextSize(25);
         title.setTextColor(Color.rgb(20,50,90));
         title.setGravity(Gravity.CENTER);
         layout.addView(title);
 
-        sku = addInput(layout, "Product Code / SKU", false);
-        name = addInput(layout, "Product Name", false);
-        purchase = addInput(layout, "Purchase Price", true);
-        sale = addInput(layout, "Sale Price", true);
-        quantity = addInput(layout, "Opening Stock", true);
-        minStock = addInput(layout, "Minimum Stock Alert", true);
+        sku = addInput(layout, "Auto Product Code");
+        sku.setFocusable(false);
+        sku.setClickable(false);
+        sku.setText(generateProductCode());
+
+        name = addInput(layout, "Product Name");
+        purchase = addInput(layout, "Purchase Price");
+        sale = addInput(layout, "Sale Price");
+        quantity = addInput(layout, "Opening Stock");
+        minStock = addInput(layout, "Minimum Stock Alert");
 
         Button add = new Button(this);
         add.setText("ADD PRODUCT");
@@ -64,22 +68,47 @@ public class ProductActivity extends Activity {
         loadProducts();
     }
 
-    EditText addInput(LinearLayout layout,
-                      String hint, boolean numeric) {
-
+    EditText addInput(LinearLayout layout, String hint) {
         EditText input = new EditText(this);
         input.setHint(hint);
         input.setSingleLine(true);
-
-        if (numeric) {
-            input.setInputType(
-                InputType.TYPE_CLASS_NUMBER |
-                InputType.TYPE_NUMBER_FLAG_DECIMAL
-            );
-        }
-
         layout.addView(input);
         return input;
+    }
+
+    String generateProductCode() {
+        Cursor cursor = database.getAllProducts();
+
+        int max = 0;
+
+        try {
+            while (cursor.moveToNext()) {
+                String code = cursor.getString(
+                    cursor.getColumnIndexOrThrow("sku")
+                );
+
+                if (code != null && code.startsWith("PRD-")) {
+                    try {
+                        int number = Integer.parseInt(
+                            code.substring(4)
+                        );
+
+                        if (number > max) {
+                            max = number;
+                        }
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+
+        return String.format(
+            java.util.Locale.US,
+            "PRD-%04d",
+            max + 1
+        );
     }
 
     void saveProduct() {
@@ -87,7 +116,7 @@ public class ProductActivity extends Activity {
             String code = sku.getText().toString().trim();
             String productName = name.getText().toString().trim();
 
-            if (code.isEmpty() || productName.isEmpty()
+            if (productName.isEmpty()
                 || purchase.getText().toString().trim().isEmpty()
                 || sale.getText().toString().trim().isEmpty()
                 || quantity.getText().toString().trim().isEmpty()
@@ -98,50 +127,36 @@ public class ProductActivity extends Activity {
                 return;
             }
 
-            double purchasePrice =
-                Double.parseDouble(purchase.getText().toString());
+            long result = database.addProduct(
+                code,
+                productName,
+                Double.parseDouble(purchase.getText().toString()),
+                Double.parseDouble(sale.getText().toString()),
+                Integer.parseInt(quantity.getText().toString()),
+                Integer.parseInt(minStock.getText().toString())
+            );
 
-            double salePrice =
-                Double.parseDouble(sale.getText().toString());
-
-            int stock =
-                Integer.parseInt(quantity.getText().toString());
-
-            int minimum =
-                Integer.parseInt(minStock.getText().toString());
-
-            if (purchasePrice < 0 || salePrice < 0
-                || stock < 0 || minimum < 0) {
-                Toast.makeText(this, "Negative values not allowed",
+            if (result == -1) {
+                Toast.makeText(this, "Product code already exists",
                     Toast.LENGTH_SHORT).show();
                 return;
             }
 
-            long result = database.addProduct(
-                code, productName, purchasePrice,
-                salePrice, stock, minimum
-            );
+            Toast.makeText(this, "Product saved: " + code,
+                Toast.LENGTH_SHORT).show();
 
-            if (result == -1) {
-                Toast.makeText(this,
-                    "Product code already exists",
-                    Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, "Product saved",
-                    Toast.LENGTH_SHORT).show();
+            name.setText("");
+            purchase.setText("");
+            sale.setText("");
+            quantity.setText("");
+            minStock.setText("");
 
-                sku.setText("");
-                name.setText("");
-                purchase.setText("");
-                sale.setText("");
-                quantity.setText("");
-                minStock.setText("");
+            sku.setText(generateProductCode());
 
-                loadProducts();
-            }
+            loadProducts();
 
         } catch (NumberFormatException e) {
-            Toast.makeText(this, "Enter valid numbers",
+            Toast.makeText(this, "Enter valid prices and quantities",
                 Toast.LENGTH_SHORT).show();
         }
     }
@@ -153,7 +168,6 @@ public class ProductActivity extends Activity {
 
         try {
             while (cursor.moveToNext()) {
-
                 String item =
                     cursor.getString(cursor.getColumnIndexOrThrow("sku"))
                     + " - "
@@ -168,7 +182,6 @@ public class ProductActivity extends Activity {
                 row.setTextSize(16);
                 row.setTextColor(Color.DKGRAY);
                 row.setPadding(12,15,12,15);
-                row.setBackgroundColor(Color.WHITE);
 
                 productList.addView(row);
             }
