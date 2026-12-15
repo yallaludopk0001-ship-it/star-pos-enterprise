@@ -1,3 +1,4 @@
+
 package com.starpos.enterprise;
 
 import android.app.Activity;
@@ -41,11 +42,13 @@ public class MainActivity extends Activity {
         addCard("Total Products", "0");
         addCard("Low Stock Products", "0");
 
-        addButton("NEW SALE", v ->
-            Toast.makeText(this,
-                "Sales module coming next",
-                Toast.LENGTH_SHORT).show()
-        );
+        addButton("NEW SALE", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                BillingActivity.class
+            );
+            startActivity(intent);
+        });
 
         addButton("PRODUCTS & INVENTORY", v -> {
             Intent intent = new Intent(
@@ -82,9 +85,7 @@ public class MainActivity extends Activity {
         card.addView(amount);
 
         LinearLayout.LayoutParams params =
-            new LinearLayout.LayoutParams(
-                -1, -2
-            );
+            new LinearLayout.LayoutParams(-1, -2);
 
         params.setMargins(0,8,0,8);
         layout.addView(card,params);
@@ -113,3 +114,4 @@ public class MainActivity extends Activity {
             Toast.LENGTH_SHORT).show();
     }
 }
+
