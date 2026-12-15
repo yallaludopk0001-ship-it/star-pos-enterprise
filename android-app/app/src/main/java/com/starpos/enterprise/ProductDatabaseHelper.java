@@ -18,6 +18,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         super(context, DB_NAME, null, DB_VERSION);
     }
 
+    // DATABASE CREATE
+
     @Override
     public void onCreate(SQLiteDatabase db) {
 
@@ -35,7 +37,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createCounter(db, 1);
     }
 
-    private void createCounter(SQLiteDatabase db, int next) {
+    // COUNTER TABLE
+
+    private void createCounter(SQLiteDatabase db, int nextNumber) {
 
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS product_code_counter (" +
@@ -44,8 +48,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
 
         ContentValues values = new ContentValues();
+
         values.put("id", 1);
-        values.put("next_number", next);
+        values.put("next_number", nextNumber);
 
         db.insertWithOnConflict(
             "product_code_counter",
@@ -55,42 +60,56 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
+    // DATABASE UPGRADE
+
     @Override
-    public void onUpgrade(SQLiteDatabase db,
-                          int oldVersion, int newVersion) {
+    public void onUpgrade(
+        SQLiteDatabase db,
+        int oldVersion,
+        int newVersion
+    ) {
 
         if (oldVersion < 2) {
 
-            int next = 1;
+            int nextNumber = 1;
 
             Cursor cursor = db.rawQuery(
-                "SELECT sku FROM products WHERE sku LIKE 'PRD-%'",
+                "SELECT sku FROM products",
                 null
             );
 
             try {
+
                 while (cursor.moveToNext()) {
+
                     String code = cursor.getString(0);
 
-                    try {
-                        int number = Integer.parseInt(
-                            code.substring(4)
-                        );
+                    if (code != null && code.startsWith("PRD-")) {
 
-                        if (number >= next) {
-                            next = number + 1;
+                        try {
+
+                            int number = Integer.parseInt(
+                                code.substring(4)
+                            );
+
+                            if (number >= nextNumber) {
+                                nextNumber = number + 1;
+                            }
+
+                        } catch (NumberFormatException ignored) {
                         }
-
-                    } catch (Exception ignored) {
                     }
                 }
+
             } finally {
                 cursor.close();
             }
 
-            createCounter(db, next);
+            createCounter(db, nextNumber);
         }
     }
+
+    // GET NEXT PRODUCT CODE
 
     public String getNextProductCode() {
 
@@ -102,19 +121,26 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
 
         try {
+
             if (cursor.moveToFirst()) {
+
+                int number = cursor.getInt(0);
+
                 return String.format(
                     Locale.US,
                     "PRD-%04d",
-                    cursor.getInt(0)
+                    number
                 );
             }
+
         } finally {
             cursor.close();
         }
 
-        return "PRD-0001";
+        return null;
     }
+
+    // ADD PRODUCT WITH AUTO CODE
 
     public String addProductAuto(
         String name,
@@ -128,28 +154,28 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
         db.beginTransaction();
 
-        String code = null;
-
         try {
+
+            int number = 1;
 
             Cursor cursor = db.rawQuery(
                 "SELECT next_number FROM product_code_counter WHERE id=1",
                 null
             );
 
-            int number = 1;
-
             try {
+
                 if (cursor.moveToFirst()) {
                     number = cursor.getInt(0);
                 } else {
                     createCounter(db, 1);
                 }
+
             } finally {
                 cursor.close();
             }
 
-            code = String.format(
+            String code = String.format(
                 Locale.US,
                 "PRD-%04d",
                 number
@@ -167,30 +193,35 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             long result = db.insert("products", null, values);
 
             if (result == -1) {
-                code = null;
                 return null;
             }
 
             ContentValues counter = new ContentValues();
+
             counter.put("next_number", number + 1);
 
-            db.update(
+            int updated = db.update(
                 "product_code_counter",
                 counter,
                 "id=1",
                 null
             );
 
+            if (updated == 0) {
+                return null;
+            }
+
             db.setTransactionSuccessful();
 
+            return code;
+
         } finally {
+
             db.endTransaction();
         }
-
-        return code;
     }
 
-    // Existing manual method kept for compatibility
+    // ADD PRODUCT MANUALLY
 
     public long addProduct(
         String sku,
@@ -215,6 +246,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         return db.insert("products", null, values);
     }
 
+    // GET ALL PRODUCTS
+
     public Cursor getAllProducts() {
 
         SQLiteDatabase db = getReadableDatabase();
@@ -230,11 +263,63 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
+    // SEARCH PRODUCTS
+
+    public Cursor searchProducts(String keyword) {
+
+        SQLiteDatabase db = getReadableDatabase();
+
+        return db.query(
+            "products",
+            null,
+            "sku LIKE ? OR name LIKE ?",
+            new String[]{
+                "%" + keyword + "%",
+                "%" + keyword + "%"
+            },
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    // UPDATE PRODUCT
+
+    public int updateProduct(
+        int id,
+        String name,
+        double purchasePrice,
+        double salePrice,
+        int quantity,
+        int minStock
+    ) {
+
+        SQLiteDatabase db = getWritableDatabase();
+
+        ContentValues values = new ContentValues();
+
+        values.put("name", name);
+        values.put("purchase_price", purchasePrice);
+        values.put("sale_price", salePrice);
+        values.put("quantity", quantity);
+        values.put("min_stock", minStock);
+
+        return db.update(
+            "products",
+            values,
+            "id=?",
+            new String[]{String.valueOf(id)}
+        );
+    }
+
+    // UPDATE STOCK
+
     public int updateQuantity(int id, int quantity) {
 
         SQLiteDatabase db = getWritableDatabase();
 
         ContentValues values = new ContentValues();
+
         values.put("quantity", quantity);
 
         return db.update(
@@ -245,6 +330,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
+    // DELETE PRODUCT
+
     public int deleteProduct(int id) {
 
         SQLiteDatabase db = getWritableDatabase();
@@ -253,6 +340,23 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             "products",
             "id=?",
             new String[]{String.valueOf(id)}
+        );
+    }
+
+    // GET SINGLE PRODUCT
+
+    public Cursor getProductById(int id) {
+
+        SQLiteDatabase db = getReadableDatabase();
+
+        return db.query(
+            "products",
+            null,
+            "id=?",
+            new String[]{String.valueOf(id)},
+            null,
+            null,
+            null
         );
     }
 }
