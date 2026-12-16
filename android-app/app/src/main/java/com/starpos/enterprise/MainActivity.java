@@ -89,7 +89,6 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
-        // PURCHASE MANAGEMENT
         addButton("PURCHASE MANAGEMENT", v -> {
             Intent intent = new Intent(
                 MainActivity.this,
@@ -98,7 +97,6 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
-        // CUSTOMERS & SUPPLIERS
         addButton("CUSTOMERS & SUPPLIERS", v -> {
             Intent intent = new Intent(
                 MainActivity.this,
@@ -107,8 +105,14 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
-        addButton("ACCOUNTS & REPORTS", v ->
-            showMessage("Accounts"));
+        // ACCOUNTS & REPORTS
+        addButton("ACCOUNTS & REPORTS", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                AccountsReportsActivity.class
+            );
+            startActivity(intent);
+        });
 
         addButton("BRANCH & WAREHOUSE", v ->
             showMessage("Warehouse"));
