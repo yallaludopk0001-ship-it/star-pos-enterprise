@@ -2,10 +2,11 @@
 package com.starpos.enterprise;
 
 import android.content.Context;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 import android.content.ContentValues;
 import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.database.sqlite.SQLiteStatement;
 
 import java.util.Locale;
 import java.util.List;
@@ -51,6 +52,15 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             this.billNumber = billNumber;
             this.total = total;
         }
+    }
+
+    // DASHBOARD STATISTICS
+
+    public static class DashboardStats {
+        public double todaySales;
+        public double todayProfit;
+        public int totalProducts;
+        public int lowStockProducts;
     }
 
     private static class PreparedItem {
@@ -172,6 +182,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     String code = cursor.getString(0);
 
                     if (code != null && code.startsWith("PRD-")) {
+
                         try {
                             int number = Integer.parseInt(
                                 code.substring(4)
@@ -211,12 +222,14 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
         try {
             if (cursor.moveToFirst()) {
+
                 return String.format(
                     Locale.US,
                     "PRD-%04d",
                     cursor.getInt(0)
                 );
             }
+
         } finally {
             cursor.close();
         }
@@ -252,6 +265,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 } else {
                     createCounter(db, 1);
                 }
+
             } finally {
                 cursor.close();
             }
@@ -287,6 +301,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             );
 
             db.setTransactionSuccessful();
+
             return code;
 
         } finally {
@@ -435,8 +450,12 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     public SaleResult saveSale(List<SaleItem> items) {
 
         if (items == null || items.isEmpty()) {
+
             return new SaleResult(
-                false, "Cart is empty", null, 0
+                false,
+                "Cart is empty",
+                null,
+                0
             );
         }
 
@@ -450,7 +469,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
             double total = 0;
 
-            // CHECK STOCK AND PRODUCTS
+            // CHECK PRODUCTS AND STOCK
 
             for (SaleItem item : items) {
 
@@ -459,7 +478,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     item.quantity <= 0) {
 
                     return new SaleResult(
-                        false, "Invalid product or quantity", null, 0
+                        false,
+                        "Invalid product or quantity",
+                        null,
+                        0
                     );
                 }
 
@@ -483,6 +505,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 try {
 
                     if (!cursor.moveToFirst()) {
+
                         return new SaleResult(
                             false,
                             "Product not found: " + item.sku,
@@ -503,6 +526,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     int stock = cursor.getInt(5);
 
                     if (item.quantity > stock) {
+
                         return new SaleResult(
                             false,
                             "Insufficient stock: " + p.name,
@@ -512,6 +536,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     }
 
                     prepared.add(p);
+
                     total += p.salePrice * p.quantity;
 
                 } finally {
@@ -519,7 +544,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 }
             }
 
-            // GENERATE BILL NUMBER
+            // GENERATE INVOICE NUMBER
 
             int billNumber = 1;
 
@@ -532,6 +557,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 if (counterCursor.moveToFirst()) {
                     billNumber = counterCursor.getInt(0);
                 }
+
             } finally {
                 counterCursor.close();
             }
@@ -542,11 +568,13 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 billNumber
             );
 
-            // SAVE BILL
+            // SAVE SALE
 
             ContentValues sale = new ContentValues();
+
             sale.put("bill_no", billNo);
             sale.put("total", total);
+
             sale.put(
                 "created_at",
                 new java.text.SimpleDateFormat(
@@ -558,8 +586,12 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             long saleId = db.insert("sales", null, sale);
 
             if (saleId == -1) {
+
                 return new SaleResult(
-                    false, "Could not save bill", null, 0
+                    false,
+                    "Could not save bill",
+                    null,
+                    0
                 );
             }
 
@@ -567,11 +599,14 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
             for (PreparedItem p : prepared) {
 
-                double lineTotal = p.salePrice * p.quantity;
+                double lineTotal =
+                    p.salePrice * p.quantity;
+
                 double profit =
                     (p.salePrice - p.purchasePrice) * p.quantity;
 
                 ContentValues line = new ContentValues();
+
                 line.put("sale_id", saleId);
                 line.put("product_id", p.productId);
                 line.put("sku", p.sku);
@@ -589,39 +624,68 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 );
 
                 if (lineId == -1) {
+
                     return new SaleResult(
-                        false, "Could not save bill items", null, 0
+                        false,
+                        "Could not save bill items",
+                        null,
+                        0
                     );
                 }
 
-                ContentValues stockValues = new ContentValues();
-                stockValues.put(
-                    "quantity",
-                    "quantity - " + p.quantity
-                );
+                SQLiteStatement statement =
+                    db.compileStatement(
+                        "UPDATE products " +
+                        "SET quantity = quantity - ? " +
+                        "WHERE id=? AND quantity>=?"
+                    );
 
-                db.execSQL(
-                    "UPDATE products SET quantity = quantity - ? " +
-                    "WHERE id=? AND quantity>=?",
-                    new Object[]{
-                        p.quantity,
-                        p.productId,
-                        p.quantity
+                try {
+
+                    statement.bindLong(1, p.quantity);
+                    statement.bindLong(2, p.productId);
+                    statement.bindLong(3, p.quantity);
+
+                    int updated =
+                        statement.executeUpdateDelete();
+
+                    if (updated != 1) {
+
+                        return new SaleResult(
+                            false,
+                            "Stock update failed: " + p.name,
+                            null,
+                            0
+                        );
                     }
-                );
+
+                } finally {
+                    statement.close();
+                }
             }
 
-            // INCREMENT BILL COUNTER
+            // UPDATE BILL COUNTER
 
             ContentValues next = new ContentValues();
+
             next.put("next_number", billNumber + 1);
 
-            db.update(
+            int counterUpdated = db.update(
                 "bill_counter",
                 next,
                 "id=1",
                 null
             );
+
+            if (counterUpdated != 1) {
+
+                return new SaleResult(
+                    false,
+                    "Invoice counter update failed",
+                    null,
+                    0
+                );
+            }
 
             db.setTransactionSuccessful();
 
@@ -669,5 +733,53 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             null,
             "id ASC"
         );
+    }
+
+    // GET LIVE DASHBOARD STATISTICS
+
+    public DashboardStats getDashboardStats() {
+
+        DashboardStats stats = new DashboardStats();
+
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor cursor = db.rawQuery(
+            "SELECT " +
+
+            "(SELECT IFNULL(SUM(total), 0) " +
+            "FROM sales " +
+            "WHERE substr(created_at, 1, 10) = " +
+            "date('now','localtime'))," +
+
+            "(SELECT IFNULL(SUM(profit), 0) " +
+            "FROM sale_items " +
+            "WHERE sale_id IN (" +
+            "SELECT id FROM sales " +
+            "WHERE substr(created_at, 1, 10) = " +
+            "date('now','localtime')))," +
+
+            "(SELECT COUNT(*) FROM products)," +
+
+            "(SELECT COUNT(*) FROM products " +
+            "WHERE quantity <= min_stock)",
+
+            null
+        );
+
+        try {
+
+            if (cursor.moveToFirst()) {
+
+                stats.todaySales = cursor.getDouble(0);
+                stats.todayProfit = cursor.getDouble(1);
+                stats.totalProducts = cursor.getInt(2);
+                stats.lowStockProducts = cursor.getInt(3);
+            }
+
+        } finally {
+            cursor.close();
+        }
+
+        return stats;
     }
 }
