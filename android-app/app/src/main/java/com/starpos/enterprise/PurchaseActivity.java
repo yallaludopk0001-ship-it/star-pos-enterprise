@@ -5,7 +5,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.graphics.Typeface;
-import android.view.View;
 import android.widget.*;
 
 import android.database.Cursor;
@@ -23,6 +22,7 @@ public class PurchaseActivity extends Activity {
 
     TextView cartText, totalText, dueText;
     LinearLayout layout;
+    ListView historyList;
 
     ArrayList<Integer> supplierIds = new ArrayList<>();
     ArrayList<String> supplierNames = new ArrayList<>();
@@ -100,11 +100,11 @@ public class PurchaseActivity extends Activity {
         cartText.setTextSize(15);
         layout.addView(cartText);
 
-        Button clearCart = new Button(this);
-        clearCart.setText("CLEAR CART");
-        layout.addView(clearCart);
+        Button clearCartButton = new Button(this);
+        clearCartButton.setText("CLEAR CART");
+        layout.addView(clearCartButton);
 
-        clearCart.setOnClickListener(v -> clearCart());
+        clearCartButton.setOnClickListener(v -> clearCart());
 
         addLabel("PURCHASE TOTAL");
 
@@ -130,6 +130,7 @@ public class PurchaseActivity extends Activity {
 
         paidInput.addTextChangedListener(
             new android.text.TextWatcher() {
+
                 public void beforeTextChanged(
                     CharSequence s, int start, int count, int after) {}
 
@@ -155,6 +156,13 @@ public class PurchaseActivity extends Activity {
         historyButton.setText("REFRESH PURCHASE HISTORY");
         layout.addView(historyButton);
 
+        historyList = new ListView(this);
+
+        layout.addView(
+            historyList,
+            new LinearLayout.LayoutParams(-1, 450)
+        );
+
         historyButton.setOnClickListener(v -> loadHistory());
 
         loadSuppliers();
@@ -163,19 +171,24 @@ public class PurchaseActivity extends Activity {
     }
 
     private void addLabel(String text) {
+
         TextView label = new TextView(this);
         label.setText(text);
         label.setTextSize(15);
         label.setTypeface(null, Typeface.BOLD);
         label.setPadding(0, 12, 0, 5);
+
         layout.addView(label);
     }
 
     private EditText addInput(String hint) {
+
         EditText input = new EditText(this);
         input.setHint(hint);
         input.setSingleLine(true);
+
         layout.addView(input);
+
         return input;
     }
 
@@ -189,11 +202,14 @@ public class PurchaseActivity extends Activity {
         Cursor cursor = database.getAllSuppliers();
 
         try {
+
             while (cursor.moveToNext()) {
 
-                supplierIds.add(cursor.getInt(
-                    cursor.getColumnIndexOrThrow("id")
-                ));
+                supplierIds.add(
+                    cursor.getInt(
+                        cursor.getColumnIndexOrThrow("id")
+                    )
+                );
 
                 supplierNames.add(
                     cursor.getString(
@@ -204,6 +220,7 @@ public class PurchaseActivity extends Activity {
                     ) + ")"
                 );
             }
+
         } finally {
             cursor.close();
         }
@@ -236,6 +253,7 @@ public class PurchaseActivity extends Activity {
         Cursor cursor = database.getAllProducts();
 
         try {
+
             while (cursor.moveToNext()) {
 
                 String sku = cursor.getString(
@@ -257,6 +275,7 @@ public class PurchaseActivity extends Activity {
                     " | Stock: " + quantity
                 );
             }
+
         } finally {
             cursor.close();
         }
@@ -291,6 +310,7 @@ public class PurchaseActivity extends Activity {
         double price;
 
         try {
+
             quantity = Integer.parseInt(
                 quantityInput.getText().toString().trim()
             );
@@ -317,7 +337,9 @@ public class PurchaseActivity extends Activity {
         String actualSku = null;
 
         try {
+
             while (cursor.moveToNext()) {
+
                 String productSku = cursor.getString(
                     cursor.getColumnIndexOrThrow("sku")
                 );
@@ -328,6 +350,7 @@ public class PurchaseActivity extends Activity {
                     break;
                 }
             }
+
         } finally {
             cursor.close();
         }
@@ -350,7 +373,7 @@ public class PurchaseActivity extends Activity {
         updateCart();
     }
 
-    // UPDATE CART DISPLAY
+    // UPDATE CART
 
     private void updateCart() {
 
@@ -389,7 +412,7 @@ public class PurchaseActivity extends Activity {
         updateTotals();
     }
 
-    // TOTAL AND DUE
+    // UPDATE TOTAL AND DUE
 
     private void updateTotals() {
 
@@ -404,11 +427,13 @@ public class PurchaseActivity extends Activity {
         double paid = 0;
 
         try {
+
             String value = paidInput.getText().toString().trim();
 
             if (!value.isEmpty()) {
                 paid = Double.parseDouble(value);
             }
+
         } catch (Exception ignored) {
         }
 
@@ -442,7 +467,8 @@ public class PurchaseActivity extends Activity {
             return;
         }
 
-        int selected = supplierSpinner.getSelectedItemPosition();
+        int selected =
+            supplierSpinner.getSelectedItemPosition();
 
         if (selected < 0 || selected >= supplierIds.size()) {
             showMessage("Select a valid supplier");
@@ -457,11 +483,13 @@ public class PurchaseActivity extends Activity {
         double paid = 0;
 
         try {
+
             String value = paidInput.getText().toString().trim();
 
             if (!value.isEmpty()) {
                 paid = Double.parseDouble(value);
             }
+
         } catch (Exception e) {
             showMessage("Invalid paid amount");
             return;
@@ -472,14 +500,17 @@ public class PurchaseActivity extends Activity {
             return;
         }
 
+        // FINAL VALUE FOR LAMBDA
+        final double paidAmount = paid;
+
         new AlertDialog.Builder(this)
             .setTitle("CONFIRM PURCHASE")
             .setMessage(
                 "Supplier: " +
                 supplierNames.get(selected) +
                 "\nTotal: Rs. " + cartTotal +
-                "\nPaid: Rs. " + paid +
-                "\nDue: Rs. " + (cartTotal - paid) +
+                "\nPaid: Rs. " + paidAmount +
+                "\nDue: Rs. " + (cartTotal - paidAmount) +
                 "\n\nSave this purchase?"
             )
             .setPositiveButton("SAVE", (dialog, which) -> {
@@ -488,7 +519,7 @@ public class PurchaseActivity extends Activity {
                     database.savePurchase(
                         supplierIds.get(selected),
                         cart,
-                        paid
+                        paidAmount
                     );
 
                 if (result.success) {
@@ -504,6 +535,7 @@ public class PurchaseActivity extends Activity {
                     loadHistory();
 
                 } else {
+
                     showMessage(result.message);
                 }
             })
@@ -521,6 +553,7 @@ public class PurchaseActivity extends Activity {
         ArrayList<Long> purchaseIds = new ArrayList<>();
 
         try {
+
             while (cursor.moveToNext()) {
 
                 long id = cursor.getLong(
@@ -562,11 +595,10 @@ public class PurchaseActivity extends Activity {
                     " | Due: Rs. " + due
                 );
             }
+
         } finally {
             cursor.close();
         }
-
-        ListView list = new ListView(this);
 
         ArrayAdapter<String> adapter =
             new ArrayAdapter<>(
@@ -575,25 +607,13 @@ public class PurchaseActivity extends Activity {
                 history
             );
 
-        list.setAdapter(adapter);
+        historyList.setAdapter(adapter);
 
-        int oldIndex = layout.indexOfChild(list);
-
-        if (oldIndex != -1) {
-            layout.removeView(list);
-        }
-
-        if (list.getParent() == null) {
-            layout.addView(list,
-                new LinearLayout.LayoutParams(
-                    -1, 450
-                )
-            );
-        }
-
-        list.setOnItemClickListener((parent, view, position, id) -> {
-            showPurchaseDetails(purchaseIds.get(position));
-        });
+        historyList.setOnItemClickListener(
+            (parent, view, position, id) -> {
+                showPurchaseDetails(purchaseIds.get(position));
+            }
+        );
     }
 
     // PURCHASE DETAILS
@@ -605,6 +625,7 @@ public class PurchaseActivity extends Activity {
         StringBuilder details = new StringBuilder();
 
         try {
+
             while (cursor.moveToNext()) {
 
                 String name = cursor.getString(
@@ -639,6 +660,7 @@ public class PurchaseActivity extends Activity {
                     .append(total)
                     .append("\n\n");
             }
+
         } finally {
             cursor.close();
         }
@@ -650,7 +672,10 @@ public class PurchaseActivity extends Activity {
             .show();
     }
 
+    // MESSAGE
+
     private void showMessage(String message) {
+
         Toast.makeText(
             this,
             message,
