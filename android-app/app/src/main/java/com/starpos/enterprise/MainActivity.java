@@ -114,6 +114,15 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
+        // DATABASE BACKUP
+        addButton("DATABASE BACKUP", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                DatabaseBackupActivity.class
+            );
+            startActivity(intent);
+        });
+
         addButton("BRANCH & WAREHOUSE", v ->
             showMessage("Warehouse"));
 
