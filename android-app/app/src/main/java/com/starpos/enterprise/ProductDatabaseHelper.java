@@ -1148,4 +1148,61 @@ public static class ReportStats {
 
         return stats;
     }
+
+
+    // ACCOUNTS AND REPORTS
+
+    public ReportStats getReportStats(
+        String startDate,
+        String endDate
+    ) {
+
+        ReportStats stats = new ReportStats();
+
+        Cursor cursor = getReadableDatabase().rawQuery(
+            "SELECT " +
+            "(SELECT IFNULL(SUM(total),0) FROM sales " +
+            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
+
+            "(SELECT IFNULL(SUM(profit),0) FROM sale_items " +
+            "WHERE sale_id IN (" +
+            "SELECT id FROM sales " +
+            "WHERE date(created_at) BETWEEN date(?) AND date(?)))," +
+
+            "(SELECT IFNULL(SUM(total),0) FROM purchases " +
+            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
+
+            "(SELECT IFNULL(SUM(paid_amount),0) FROM purchases " +
+            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
+
+            "(SELECT IFNULL(SUM(due_amount),0) FROM purchases " +
+            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
+
+            "(SELECT IFNULL(SUM(current_balance),0) FROM suppliers)",
+
+            new String[]{
+                startDate, endDate,
+                startDate, endDate,
+                startDate, endDate,
+                startDate, endDate,
+                startDate, endDate
+            }
+        );
+
+        try {
+            if (cursor.moveToFirst()) {
+                stats.totalSales = cursor.getDouble(0);
+                stats.totalProfit = cursor.getDouble(1);
+                stats.totalPurchases = cursor.getDouble(2);
+                stats.totalPurchasePaid = cursor.getDouble(3);
+                stats.totalPurchaseDue = cursor.getDouble(4);
+                stats.supplierOutstanding = cursor.getDouble(5);
+            }
+        } finally {
+            cursor.close();
+        }
+
+        return stats;
+    }
+
 }
