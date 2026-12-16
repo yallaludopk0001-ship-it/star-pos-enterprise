@@ -24,7 +24,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // SALE ITEM
-
     public static class SaleItem {
         public String sku;
         public int quantity;
@@ -36,7 +35,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // SALE RESULT
-
     public static class SaleResult {
         public boolean success;
         public String message;
@@ -53,7 +51,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // PURCHASE ITEM
-
     public static class PurchaseItem {
         public String sku;
         public int quantity;
@@ -68,7 +65,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // PURCHASE RESULT
-
     public static class PurchaseResult {
         public boolean success;
         public String message;
@@ -88,7 +84,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // DASHBOARD STATISTICS
-
     public static class DashboardStats {
         public double todaySales;
         public double todayProfit;
@@ -96,16 +91,16 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         public int lowStockProducts;
     }
 
-// ACCOUNTS AND REPORTS STATISTICS
-
-public static class ReportStats {
-    public double totalSales;
-    public double totalProfit;
-    public double totalPurchases;
-    public double totalPurchasePaid;
-    public double totalPurchaseDue;
-    public double supplierOutstanding;
-}
+    // REPORT STATISTICS
+    public static class ReportStats {
+        public double totalSales;
+        public double totalProfit;
+        public double totalPurchases;
+        public double totalPurchasePaid;
+        public double totalPurchaseDue;
+        public double supplierOutstanding;
+        public double customerOutstanding;
+    }
 
     private static class PreparedItem {
         int productId;
@@ -125,7 +120,6 @@ public static class ReportStats {
     }
 
     // DATABASE CREATE
-
     @Override
     public void onCreate(SQLiteDatabase db) {
 
@@ -143,10 +137,10 @@ public static class ReportStats {
         createCounter(db, 1);
         createSalesTables(db);
         createPurchaseTables(db);
+        createCustomerTables(db);
     }
 
     // DATE
-
     private String getCurrentDate() {
         return new SimpleDateFormat(
             "yyyy-MM-dd HH:mm:ss",
@@ -155,7 +149,6 @@ public static class ReportStats {
     }
 
     // PRODUCT COUNTER
-
     private void createCounter(SQLiteDatabase db, int nextNumber) {
 
         db.execSQL(
@@ -175,7 +168,6 @@ public static class ReportStats {
     }
 
     // SALES TABLES
-
     private void createSalesTables(SQLiteDatabase db) {
 
         db.execSQL(
@@ -183,7 +175,11 @@ public static class ReportStats {
             "id INTEGER PRIMARY KEY AUTOINCREMENT," +
             "bill_no TEXT UNIQUE," +
             "total REAL NOT NULL," +
-            "created_at TEXT NOT NULL)"
+            "created_at TEXT NOT NULL," +
+            "customer_id INTEGER," +
+            "paid_amount REAL," +
+            "due_amount REAL," +
+            "payment_status TEXT DEFAULT 'LEGACY')"
         );
 
         db.execSQL(
@@ -217,7 +213,6 @@ public static class ReportStats {
     }
 
     // SUPPLIER AND PURCHASE TABLES
-
     private void createPurchaseTables(SQLiteDatabase db) {
 
         db.execSQL(
@@ -276,8 +271,41 @@ public static class ReportStats {
         );
     }
 
-    // DATABASE UPGRADE
+    // CUSTOMER TABLES
+    private void createCustomerTables(SQLiteDatabase db) {
 
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS customers (" +
+            "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "customer_code TEXT UNIQUE," +
+            "name TEXT NOT NULL," +
+            "phone TEXT," +
+            "whatsapp TEXT," +
+            "email TEXT," +
+            "address TEXT," +
+            "city TEXT," +
+            "opening_balance REAL DEFAULT 0," +
+            "current_balance REAL DEFAULT 0," +
+            "notes TEXT," +
+            "created_at TEXT)"
+        );
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS customer_transactions (" +
+            "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "customer_id INTEGER NOT NULL," +
+            "sale_id INTEGER," +
+            "transaction_type TEXT NOT NULL," +
+            "reference_no TEXT," +
+            "debit REAL DEFAULT 0," +
+            "credit REAL DEFAULT 0," +
+            "balance_after REAL DEFAULT 0," +
+            "notes TEXT," +
+            "created_at TEXT NOT NULL)"
+        );
+    }
+
+    // DATABASE UPGRADE
     @Override
     public void onUpgrade(SQLiteDatabase db,
                           int oldVersion, int newVersion) {
@@ -292,7 +320,6 @@ public static class ReportStats {
 
             try {
                 while (cursor.moveToNext()) {
-
                     String code = cursor.getString(0);
 
                     if (code != null && code.startsWith("PRD-")) {
@@ -304,7 +331,6 @@ public static class ReportStats {
                             if (number >= nextNumber) {
                                 nextNumber = number + 1;
                             }
-
                         } catch (NumberFormatException ignored) {
                         }
                     }
@@ -323,10 +349,30 @@ public static class ReportStats {
         if (oldVersion < 4) {
             createPurchaseTables(db);
         }
+
+        if (oldVersion < 5) {
+
+            db.execSQL(
+                "ALTER TABLE sales ADD COLUMN customer_id INTEGER"
+            );
+
+            db.execSQL(
+                "ALTER TABLE sales ADD COLUMN paid_amount REAL"
+            );
+
+            db.execSQL(
+                "ALTER TABLE sales ADD COLUMN due_amount REAL"
+            );
+
+            db.execSQL(
+                "ALTER TABLE sales ADD COLUMN payment_status TEXT DEFAULT 'LEGACY'"
+            );
+
+            createCustomerTables(db);
+        }
     }
 
     // NEXT PRODUCT CODE
-
     public String getNextProductCode() {
 
         Cursor cursor = getReadableDatabase().rawQuery(
@@ -348,7 +394,6 @@ public static class ReportStats {
     }
 
     // ADD PRODUCT AUTOMATICALLY
-
     public String addProductAuto(String name,
                                  double purchasePrice,
                                  double salePrice,
@@ -359,7 +404,6 @@ public static class ReportStats {
         db.beginTransaction();
 
         try {
-
             int number = 1;
 
             Cursor cursor = db.rawQuery(
@@ -409,7 +453,6 @@ public static class ReportStats {
     }
 
     // ADD PRODUCT MANUALLY
-
     public long addProduct(String sku, String name,
                            double purchasePrice, double salePrice,
                            int quantity, int minStock) {
@@ -428,7 +471,6 @@ public static class ReportStats {
     }
 
     // PRODUCTS
-
     public Cursor getAllProducts() {
         return getReadableDatabase().query(
             "products", null, null, null, null, null, "id DESC"
@@ -488,7 +530,6 @@ public static class ReportStats {
     }
 
     // ADD SUPPLIER
-
     public long addSupplier(String name, String phone,
                             String whatsapp, String email,
                             String address, String city,
@@ -502,7 +543,6 @@ public static class ReportStats {
         SQLiteDatabase db = getWritableDatabase();
 
         ContentValues values = new ContentValues();
-
         String code = "SUP-" + System.currentTimeMillis();
 
         values.put("supplier_code", code);
@@ -521,7 +561,6 @@ public static class ReportStats {
     }
 
     // UPDATE SUPPLIER
-
     public int updateSupplier(int id, String name,
                               String phone, String whatsapp,
                               String email, String address,
@@ -543,7 +582,6 @@ public static class ReportStats {
     }
 
     // GET SUPPLIERS
-
     public Cursor getAllSuppliers() {
         return getReadableDatabase().query(
             "suppliers", null, null, null, null, null, "id DESC"
@@ -572,8 +610,6 @@ public static class ReportStats {
     }
 
     // DELETE SUPPLIER
-    // Supplier with purchase history cannot be deleted.
-
     public int deleteSupplier(int id) {
 
         SQLiteDatabase db = getWritableDatabase();
@@ -596,613 +632,3 @@ public static class ReportStats {
             new String[]{String.valueOf(id)}
         );
     }
-
-    // SAVE PURCHASE AND INCREASE STOCK
-
-    public PurchaseResult savePurchase(
-        int supplierId,
-        List<PurchaseItem> items,
-        double paidAmount
-    ) {
-
-        if (items == null || items.isEmpty()) {
-            return new PurchaseResult(
-                false, "Purchase cart is empty", null, 0, 0
-            );
-        }
-
-        if (supplierId <= 0 || paidAmount < 0) {
-            return new PurchaseResult(
-                false, "Invalid supplier or payment", null, 0, 0
-            );
-        }
-
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-
-        try {
-
-            Cursor supplierCursor = db.query(
-                "suppliers",
-                new String[]{"name"},
-                "id=?",
-                new String[]{String.valueOf(supplierId)},
-                null, null, null
-            );
-
-            String supplierName;
-
-            try {
-                if (!supplierCursor.moveToFirst()) {
-                    return new PurchaseResult(
-                        false, "Supplier not found", null, 0, 0
-                    );
-                }
-
-                supplierName = supplierCursor.getString(0);
-
-            } finally {
-                supplierCursor.close();
-            }
-
-            ArrayList<PreparedPurchaseItem> prepared =
-                new ArrayList<>();
-
-            double total = 0;
-
-            // VALIDATE PURCHASE ITEMS
-
-            for (PurchaseItem item : items) {
-
-                if (item == null ||
-                    item.sku == null ||
-                    item.quantity <= 0 ||
-                    item.purchasePrice < 0) {
-
-                    return new PurchaseResult(
-                        false, "Invalid purchase item", null, 0, 0
-                    );
-                }
-
-                Cursor productCursor = db.query(
-                    "products",
-                    new String[]{"id", "sku", "name"},
-                    "sku=?",
-                    new String[]{item.sku},
-                    null, null, null
-                );
-
-                try {
-
-                    if (!productCursor.moveToFirst()) {
-                        return new PurchaseResult(
-                            false,
-                            "Product not found: " + item.sku,
-                            null, 0, 0
-                        );
-                    }
-
-                    PreparedPurchaseItem p =
-                        new PreparedPurchaseItem();
-
-                    p.productId = productCursor.getInt(0);
-                    p.sku = productCursor.getString(1);
-                    p.name = productCursor.getString(2);
-                    p.quantity = item.quantity;
-                    p.purchasePrice = item.purchasePrice;
-
-                    prepared.add(p);
-
-                    total += item.quantity * item.purchasePrice;
-
-                } finally {
-                    productCursor.close();
-                }
-            }
-
-            if (paidAmount > total) {
-                return new PurchaseResult(
-                    false,
-                    "Payment cannot exceed purchase total",
-                    null, total, 0
-                );
-            }
-
-            double due = total - paidAmount;
-
-            // PURCHASE NUMBER
-
-            int number = 1;
-
-            Cursor counter = db.rawQuery(
-                "SELECT next_number FROM purchase_counter WHERE id=1",
-                null
-            );
-
-            try {
-                if (counter.moveToFirst()) {
-                    number = counter.getInt(0);
-                }
-            } finally {
-                counter.close();
-            }
-
-            String purchaseNo = String.format(
-                Locale.US, "PUR-%06d", number
-            );
-
-            // SAVE PURCHASE
-
-            ContentValues purchase = new ContentValues();
-            purchase.put("purchase_no", purchaseNo);
-            purchase.put("supplier_id", supplierId);
-            purchase.put("supplier_name", supplierName);
-            purchase.put("total", total);
-            purchase.put("paid_amount", paidAmount);
-            purchase.put("due_amount", due);
-            purchase.put("created_at", getCurrentDate());
-
-            long purchaseId = db.insert(
-                "purchases", null, purchase
-            );
-
-            if (purchaseId == -1) {
-                return new PurchaseResult(
-                    false, "Could not save purchase",
-                    null, 0, 0
-                );
-            }
-
-            // SAVE ITEMS AND UPDATE STOCK
-
-            for (PreparedPurchaseItem p : prepared) {
-
-                Cursor stockCursor = db.query(
-                    "products",
-                    new String[]{"quantity", "purchase_price"},
-                    "id=?",
-                    new String[]{String.valueOf(p.productId)},
-                    null, null, null
-                );
-
-                int oldQuantity;
-                double oldPrice;
-
-                try {
-                    if (!stockCursor.moveToFirst()) {
-                        return new PurchaseResult(
-                            false, "Product disappeared",
-                            null, 0, 0
-                        );
-                    }
-
-                    oldQuantity = stockCursor.getInt(0);
-                    oldPrice = stockCursor.getDouble(1);
-
-                } finally {
-                    stockCursor.close();
-                }
-
-                double averagePrice;
-
-                if (oldQuantity <= 0) {
-                    averagePrice = p.purchasePrice;
-                } else {
-                    averagePrice =
-                        ((oldQuantity * oldPrice) +
-                         (p.quantity * p.purchasePrice)) /
-                        (oldQuantity + p.quantity);
-                }
-
-                ContentValues line = new ContentValues();
-                line.put("purchase_id", purchaseId);
-                line.put("product_id", p.productId);
-                line.put("sku", p.sku);
-                line.put("name", p.name);
-                line.put("quantity", p.quantity);
-                line.put("purchase_price", p.purchasePrice);
-                line.put(
-                    "line_total",
-                    p.quantity * p.purchasePrice
-                );
-
-                long lineId = db.insert(
-                    "purchase_items", null, line
-                );
-
-                if (lineId == -1) {
-                    return new PurchaseResult(
-                        false, "Could not save purchase items",
-                        null, 0, 0
-                    );
-                }
-
-                ContentValues stock = new ContentValues();
-                stock.put("quantity", oldQuantity + p.quantity);
-                stock.put("purchase_price", averagePrice);
-
-                int updated = db.update(
-                    "products",
-                    stock,
-                    "id=?",
-                    new String[]{String.valueOf(p.productId)}
-                );
-
-                if (updated != 1) {
-                    return new PurchaseResult(
-                        false, "Stock update failed: " + p.name,
-                        null, 0, 0
-                    );
-                }
-            }
-
-            // UPDATE SUPPLIER BALANCE
-
-            db.execSQL(
-                "UPDATE suppliers " +
-                "SET current_balance = current_balance + ? " +
-                "WHERE id=?",
-                new Object[]{
-                    due,
-                    supplierId
-                }
-            );
-
-            // UPDATE PURCHASE COUNTER
-
-            ContentValues next = new ContentValues();
-            next.put("next_number", number + 1);
-
-            int counterUpdated = db.update(
-                "purchase_counter",
-                next,
-                "id=1",
-                null
-            );
-
-            if (counterUpdated != 1) {
-                return new PurchaseResult(
-                    false, "Purchase counter update failed",
-                    null, 0, 0
-                );
-            }
-
-            db.setTransactionSuccessful();
-
-            return new PurchaseResult(
-                true,
-                "Purchase saved successfully",
-                purchaseNo,
-                total,
-                due
-            );
-
-        } finally {
-            db.endTransaction();
-        }
-    }
-
-    // PURCHASE HISTORY
-
-    public Cursor getPurchaseHistory() {
-        return getReadableDatabase().query(
-            "purchases", null, null, null,
-            null, null, "id DESC"
-        );
-    }
-
-    // PURCHASE ITEMS
-
-    public Cursor getPurchaseItems(long purchaseId) {
-        return getReadableDatabase().query(
-            "purchase_items", null,
-            "purchase_id=?",
-            new String[]{String.valueOf(purchaseId)},
-            null, null, "id ASC"
-        );
-    }
-
-    // SUPPLIER PURCHASE HISTORY
-
-    public Cursor getSupplierPurchases(int supplierId) {
-        return getReadableDatabase().query(
-            "purchases", null,
-            "supplier_id=?",
-            new String[]{String.valueOf(supplierId)},
-            null, null, "id DESC"
-        );
-    }
-
-    // SAVE SALE AND REDUCE STOCK
-
-    public SaleResult saveSale(List<SaleItem> items) {
-
-        if (items == null || items.isEmpty()) {
-            return new SaleResult(
-                false, "Cart is empty", null, 0
-            );
-        }
-
-        SQLiteDatabase db = getWritableDatabase();
-        db.beginTransaction();
-
-        try {
-
-            ArrayList<PreparedItem> prepared =
-                new ArrayList<>();
-
-            double total = 0;
-
-            for (SaleItem item : items) {
-
-                if (item == null ||
-                    item.sku == null ||
-                    item.quantity <= 0) {
-
-                    return new SaleResult(
-                        false, "Invalid product or quantity",
-                        null, 0
-                    );
-                }
-
-                Cursor cursor = db.query(
-                    "products",
-                    new String[]{
-                        "id", "sku", "name",
-                        "sale_price", "purchase_price", "quantity"
-                    },
-                    "sku=?",
-                    new String[]{item.sku},
-                    null, null, null
-                );
-
-                try {
-
-                    if (!cursor.moveToFirst()) {
-                        return new SaleResult(
-                            false, "Product not found: " + item.sku,
-                            null, 0
-                        );
-                    }
-
-                    PreparedItem p = new PreparedItem();
-
-                    p.productId = cursor.getInt(0);
-                    p.sku = cursor.getString(1);
-                    p.name = cursor.getString(2);
-                    p.salePrice = cursor.getDouble(3);
-                    p.purchasePrice = cursor.getDouble(4);
-                    p.quantity = item.quantity;
-
-                    int stock = cursor.getInt(5);
-
-                    if (item.quantity > stock) {
-                        return new SaleResult(
-                            false, "Insufficient stock: " + p.name,
-                            null, 0
-                        );
-                    }
-
-                    prepared.add(p);
-                    total += p.salePrice * p.quantity;
-
-                } finally {
-                    cursor.close();
-                }
-            }
-
-            int billNumber = 1;
-
-            Cursor counterCursor = db.rawQuery(
-                "SELECT next_number FROM bill_counter WHERE id=1",
-                null
-            );
-
-            try {
-                if (counterCursor.moveToFirst()) {
-                    billNumber = counterCursor.getInt(0);
-                }
-            } finally {
-                counterCursor.close();
-            }
-
-            String billNo = String.format(
-                Locale.US, "INV-%06d", billNumber
-            );
-
-            ContentValues sale = new ContentValues();
-            sale.put("bill_no", billNo);
-            sale.put("total", total);
-            sale.put("created_at", getCurrentDate());
-
-            long saleId = db.insert("sales", null, sale);
-
-            if (saleId == -1) {
-                return new SaleResult(
-                    false, "Could not save bill", null, 0
-                );
-            }
-
-            for (PreparedItem p : prepared) {
-
-                double lineTotal = p.salePrice * p.quantity;
-
-                double profit =
-                    (p.salePrice - p.purchasePrice) * p.quantity;
-
-                ContentValues line = new ContentValues();
-                line.put("sale_id", saleId);
-                line.put("product_id", p.productId);
-                line.put("sku", p.sku);
-                line.put("name", p.name);
-                line.put("quantity", p.quantity);
-                line.put("sale_price", p.salePrice);
-                line.put("purchase_price", p.purchasePrice);
-                line.put("line_total", lineTotal);
-                line.put("profit", profit);
-
-                long lineId = db.insert(
-                    "sale_items", null, line
-                );
-
-                if (lineId == -1) {
-                    return new SaleResult(
-                        false, "Could not save bill items",
-                        null, 0
-                    );
-                }
-
-                SQLiteStatement statement =
-                    db.compileStatement(
-                        "UPDATE products " +
-                        "SET quantity = quantity - ? " +
-                        "WHERE id=? AND quantity>=?"
-                    );
-
-                try {
-                    statement.bindLong(1, p.quantity);
-                    statement.bindLong(2, p.productId);
-                    statement.bindLong(3, p.quantity);
-
-                    if (statement.executeUpdateDelete() != 1) {
-                        return new SaleResult(
-                            false, "Stock update failed: " + p.name,
-                            null, 0
-                        );
-                    }
-                } finally {
-                    statement.close();
-                }
-            }
-
-            ContentValues next = new ContentValues();
-            next.put("next_number", billNumber + 1);
-
-            if (db.update(
-                "bill_counter", next, "id=1", null
-            ) != 1) {
-                return new SaleResult(
-                    false, "Invoice counter update failed",
-                    null, 0
-                );
-            }
-
-            db.setTransactionSuccessful();
-
-            return new SaleResult(
-                true, "Bill saved successfully", billNo, total
-            );
-
-        } finally {
-            db.endTransaction();
-        }
-    }
-
-    // SALES HISTORY
-
-    public Cursor getSalesHistory() {
-        return getReadableDatabase().query(
-            "sales", null, null, null,
-            null, null, "id DESC"
-        );
-    }
-
-    public Cursor getSaleItems(long saleId) {
-        return getReadableDatabase().query(
-            "sale_items", null,
-            "sale_id=?",
-            new String[]{String.valueOf(saleId)},
-            null, null, "id ASC"
-        );
-    }
-
-    // DASHBOARD STATISTICS
-
-    public DashboardStats getDashboardStats() {
-
-        DashboardStats stats = new DashboardStats();
-
-        Cursor cursor = getReadableDatabase().rawQuery(
-            "SELECT " +
-            "(SELECT IFNULL(SUM(total),0) FROM sales " +
-            "WHERE substr(created_at,1,10)=date('now','localtime'))," +
-            "(SELECT IFNULL(SUM(profit),0) FROM sale_items " +
-            "WHERE sale_id IN (SELECT id FROM sales " +
-            "WHERE substr(created_at,1,10)=date('now','localtime')))," +
-            "(SELECT COUNT(*) FROM products)," +
-            "(SELECT COUNT(*) FROM products " +
-            "WHERE quantity <= min_stock)",
-            null
-        );
-
-        try {
-            if (cursor.moveToFirst()) {
-                stats.todaySales = cursor.getDouble(0);
-                stats.todayProfit = cursor.getDouble(1);
-                stats.totalProducts = cursor.getInt(2);
-                stats.lowStockProducts = cursor.getInt(3);
-            }
-        } finally {
-            cursor.close();
-        }
-
-        return stats;
-    }
-
-
-    // ACCOUNTS AND REPORTS
-
-    public ReportStats getReportStats(
-        String startDate,
-        String endDate
-    ) {
-
-        ReportStats stats = new ReportStats();
-
-        Cursor cursor = getReadableDatabase().rawQuery(
-            "SELECT " +
-            "(SELECT IFNULL(SUM(total),0) FROM sales " +
-            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
-
-            "(SELECT IFNULL(SUM(profit),0) FROM sale_items " +
-            "WHERE sale_id IN (" +
-            "SELECT id FROM sales " +
-            "WHERE date(created_at) BETWEEN date(?) AND date(?)))," +
-
-            "(SELECT IFNULL(SUM(total),0) FROM purchases " +
-            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
-
-            "(SELECT IFNULL(SUM(paid_amount),0) FROM purchases " +
-            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
-
-            "(SELECT IFNULL(SUM(due_amount),0) FROM purchases " +
-            "WHERE date(created_at) BETWEEN date(?) AND date(?))," +
-
-            "(SELECT IFNULL(SUM(current_balance),0) FROM suppliers)",
-
-            new String[]{
-                startDate, endDate,
-                startDate, endDate,
-                startDate, endDate,
-                startDate, endDate,
-                startDate, endDate
-            }
-        );
-
-        try {
-            if (cursor.moveToFirst()) {
-                stats.totalSales = cursor.getDouble(0);
-                stats.totalProfit = cursor.getDouble(1);
-                stats.totalPurchases = cursor.getDouble(2);
-                stats.totalPurchasePaid = cursor.getDouble(3);
-                stats.totalPurchaseDue = cursor.getDouble(4);
-                stats.supplierOutstanding = cursor.getDouble(5);
-            }
-        } finally {
-            cursor.close();
-        }
-
-        return stats;
-    }
-
-}
