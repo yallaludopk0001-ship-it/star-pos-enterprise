@@ -13,6 +13,10 @@
             android:name=".SupplierActivity"
             android:exported="false" />
 
+<activity
+    android:name=".AccountsReportsActivity"
+    android:exported="false" />
+
         <activity
             android:name=".PurchaseActivity"
             android:exported="false" />
