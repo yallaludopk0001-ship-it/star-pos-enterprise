@@ -10,6 +10,10 @@
         android:usesCleartextTraffic="false">
 
         <activity
+
+<activity
+    android:name=".SupplierActivity"
+    android:exported="false" />
             android:name=".SalesHistoryActivity"
             android:exported="false" />
 
