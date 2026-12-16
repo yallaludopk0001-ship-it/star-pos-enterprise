@@ -96,6 +96,17 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         public int lowStockProducts;
     }
 
+// ACCOUNTS AND REPORTS STATISTICS
+
+public static class ReportStats {
+    public double totalSales;
+    public double totalProfit;
+    public double totalPurchases;
+    public double totalPurchasePaid;
+    public double totalPurchaseDue;
+    public double supplierOutstanding;
+}
+
     private static class PreparedItem {
         int productId;
         String sku;
