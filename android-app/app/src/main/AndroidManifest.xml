@@ -10,12 +10,16 @@
         android:usesCleartextTraffic="false">
 
         <activity
+            android:name=".DatabaseBackupActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SupplierActivity"
             android:exported="false" />
 
-<activity
-    android:name=".AccountsReportsActivity"
-    android:exported="false" />
+        <activity
+            android:name=".AccountsReportsActivity"
+            android:exported="false" />
 
         <activity
             android:name=".PurchaseActivity"
@@ -45,4 +49,5 @@
         </activity>
 
     </application>
+
 </manifest>
