@@ -89,9 +89,16 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
-        addButton("PURCHASE MANAGEMENT", v ->
-            showMessage("Purchase"));
+        // PURCHASE MANAGEMENT
+        addButton("PURCHASE MANAGEMENT", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                PurchaseActivity.class
+            );
+            startActivity(intent);
+        });
 
+        // CUSTOMERS & SUPPLIERS
         addButton("CUSTOMERS & SUPPLIERS", v -> {
             Intent intent = new Intent(
                 MainActivity.this,
@@ -116,7 +123,6 @@ public class MainActivity extends Activity {
     TextView lastCardValue;
 
     // DASHBOARD CARD
-
     void addCard(String heading, String value) {
 
         LinearLayout card = new LinearLayout(this);
@@ -149,7 +155,6 @@ public class MainActivity extends Activity {
     }
 
     // DASHBOARD LIVE DATA
-
     void refreshDashboard() {
 
         try {
@@ -203,7 +208,6 @@ public class MainActivity extends Activity {
     }
 
     // DASHBOARD BUTTON
-
     void addButton(
         String text,
         View.OnClickListener listener
@@ -230,7 +234,6 @@ public class MainActivity extends Activity {
     }
 
     // MODULE MESSAGE
-
     void showMessage(String module) {
 
         Toast.makeText(
