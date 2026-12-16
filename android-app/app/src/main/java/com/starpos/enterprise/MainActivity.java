@@ -58,6 +58,14 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
+        addButton("SALES HISTORY", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                SalesHistoryActivity.class
+            );
+            startActivity(intent);
+        });
+
         addButton("PURCHASE MANAGEMENT", v -> showMessage("Purchase"));
         addButton("CUSTOMERS & SUPPLIERS", v -> showMessage("Customers"));
         addButton("ACCOUNTS & REPORTS", v -> showMessage("Accounts"));
@@ -114,4 +122,3 @@ public class MainActivity extends Activity {
             Toast.LENGTH_SHORT).show();
     }
 }
-
