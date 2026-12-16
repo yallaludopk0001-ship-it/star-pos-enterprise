@@ -17,7 +17,7 @@ import java.util.Date;
 public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 4;
+    private static final int DB_VERSION = 5;
 
     public ProductDatabaseHelper(Context context) {
         super(context, DB_NAME, null, DB_VERSION);
