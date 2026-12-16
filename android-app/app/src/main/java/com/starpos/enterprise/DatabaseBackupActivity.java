@@ -5,11 +5,12 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -24,9 +25,13 @@ public class DatabaseBackupActivity extends Activity {
     private TextView statusText;
     private Button backupButton;
 
+    private ProductDatabaseHelper helper;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        helper = new ProductDatabaseHelper(this);
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -61,16 +66,45 @@ public class DatabaseBackupActivity extends Activity {
     private void createBackup() {
 
         backupButton.setEnabled(false);
-        statusText.setText("Creating backup...");
+        statusText.setText("Preparing database backup...");
 
         try {
+
+            SQLiteDatabase db = helper.getWritableDatabase();
+
+            // CHECKPOINT SQLITE WAL
+
+            Cursor checkpoint = db.rawQuery(
+                "PRAGMA wal_checkpoint(FULL)",
+                null
+            );
+
+            try {
+                if (checkpoint.moveToFirst()) {
+
+                    int busy = checkpoint.getInt(0);
+
+                    if (busy != 0) {
+                        throw new IOException(
+                            "Database checkpoint is busy. Try again."
+                        );
+                    }
+                }
+            } finally {
+                checkpoint.close();
+            }
+
+            // DATABASE FILE
 
             File databaseFile = getDatabasePath("star_pos.db");
 
             if (!databaseFile.exists()) {
-                statusText.setText("Database file not found!");
-                return;
+                throw new IOException(
+                    "Database file not found."
+                );
             }
+
+            // BACKUP FOLDER
 
             File backupFolder = new File(
                 getExternalFilesDir(
@@ -81,11 +115,13 @@ public class DatabaseBackupActivity extends Activity {
 
             if (!backupFolder.exists() &&
                 !backupFolder.mkdirs()) {
-                statusText.setText(
+
+                throw new IOException(
                     "Could not create backup folder."
                 );
-                return;
             }
+
+            // BACKUP FILE NAME
 
             String timestamp = new SimpleDateFormat(
                 "yyyyMMdd_HHmmss",
@@ -97,12 +133,23 @@ public class DatabaseBackupActivity extends Activity {
                 "STAR_POS_" + timestamp + ".db"
             );
 
+            // COPY DATABASE
+
             copyDatabase(databaseFile, backupFile);
+
+            if (backupFile.length() == 0) {
+                backupFile.delete();
+
+                throw new IOException(
+                    "Backup file is empty."
+                );
+            }
 
             statusText.setText(
                 "BACKUP SUCCESSFUL!\n\n" +
                 "File: " + backupFile.getName() +
-                "\n\nLocation:\n" +
+                "\n\nSize: " + backupFile.length() +
+                " bytes\n\nLocation:\n" +
                 backupFile.getAbsolutePath()
             );
 
@@ -118,13 +165,22 @@ public class DatabaseBackupActivity extends Activity {
                 "BACKUP FAILED!\n\n" + e.getMessage()
             );
 
+            Toast.makeText(
+                this,
+                "Backup failed!",
+                Toast.LENGTH_LONG
+            ).show();
+
         } finally {
+
             backupButton.setEnabled(true);
         }
     }
 
-    private void copyDatabase(File source, File destination)
-            throws IOException {
+    private void copyDatabase(
+        File source,
+        File destination
+    ) throws IOException {
 
         try (
             FileInputStream input =
