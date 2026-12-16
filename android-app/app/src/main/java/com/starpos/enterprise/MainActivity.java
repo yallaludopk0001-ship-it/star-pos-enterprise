@@ -92,8 +92,13 @@ public class MainActivity extends Activity {
         addButton("PURCHASE MANAGEMENT", v ->
             showMessage("Purchase"));
 
-        addButton("CUSTOMERS & SUPPLIERS", v ->
-            showMessage("Customers"));
+        addButton("CUSTOMERS & SUPPLIERS", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                SupplierActivity.class
+            );
+            startActivity(intent);
+        });
 
         addButton("ACCOUNTS & REPORTS", v ->
             showMessage("Accounts"));
