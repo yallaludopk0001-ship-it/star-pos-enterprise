@@ -2,6 +2,8 @@
 package com.starpos.enterprise;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
@@ -28,15 +30,25 @@ public class DatabaseBackupActivity extends Activity {
     private TextView statusText;
     private Button backupButton;
     private Button verifyButton;
+    private Button connectDriveButton;
 
     private ProductDatabaseHelper helper;
     private File backupFolder;
+
+    private GoogleDriveAuthManager driveAuthManager;
+
+    private static final String PREFS =
+            "STAR_POS_DRIVE_SETTINGS";
+
+    private static final String KEY_CONNECTED =
+            "drive_connected";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         helper = new ProductDatabaseHelper(this);
+        driveAuthManager = new GoogleDriveAuthManager(this);
 
         backupFolder = new File(
             getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
@@ -63,6 +75,10 @@ public class DatabaseBackupActivity extends Activity {
         verifyButton.setText("VERIFY ALL BACKUPS");
         root.addView(verifyButton);
 
+        connectDriveButton = new Button(this);
+        connectDriveButton.setText("CONNECT GOOGLE DRIVE");
+        root.addView(connectDriveButton);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
 
@@ -88,7 +104,101 @@ public class DatabaseBackupActivity extends Activity {
         backupButton.setOnClickListener(v -> createBackup());
         verifyButton.setOnClickListener(v -> verifyAllBackups());
 
+        connectDriveButton.setOnClickListener(
+                v -> connectGoogleDrive()
+        );
+
+        updateDriveButton();
         showBackupList();
+    }
+
+    private void connectGoogleDrive() {
+
+        connectDriveButton.setEnabled(false);
+        statusText.setText("Connecting to Google Drive...");
+
+        driveAuthManager.requestDriveAccess(
+                new GoogleDriveAuthManager.AuthCallback() {
+
+                    @Override
+                    public void onSuccess(String accessToken) {
+
+                        SharedPreferences prefs =
+                                getSharedPreferences(
+                                        PREFS,
+                                        MODE_PRIVATE
+                                );
+
+                        prefs.edit()
+                                .putBoolean(KEY_CONNECTED, true)
+                                .apply();
+
+                        updateDriveButton();
+
+                        statusText.setText(
+                                "GOOGLE DRIVE CONNECTED!\n\n" +
+                                "Your Google Drive permission " +
+                                "has been granted.\n\n" +
+                                "Automatic upload setup is " +
+                                "the next step."
+                        );
+
+                        Toast.makeText(
+                                DatabaseBackupActivity.this,
+                                "Google Drive connected!",
+                                Toast.LENGTH_LONG
+                        ).show();
+                    }
+
+                    @Override
+                    public void onFailure(String error) {
+
+                        connectDriveButton.setEnabled(true);
+
+                        statusText.setText(
+                                "GOOGLE DRIVE CONNECTION FAILED\n\n" +
+                                error
+                        );
+                    }
+                }
+        );
+    }
+
+    private void updateDriveButton() {
+
+        SharedPreferences prefs =
+                getSharedPreferences(PREFS, MODE_PRIVATE);
+
+        boolean connected =
+                prefs.getBoolean(KEY_CONNECTED, false);
+
+        connectDriveButton.setText(
+                connected
+                        ? "GOOGLE DRIVE CONNECTED"
+                        : "CONNECT GOOGLE DRIVE"
+        );
+
+        connectDriveButton.setEnabled(true);
+    }
+
+    @Override
+    protected void onActivityResult(
+            int requestCode,
+            int resultCode,
+            Intent data
+    ) {
+
+        super.onActivityResult(
+                requestCode,
+                resultCode,
+                data
+        );
+
+        driveAuthManager.handleActivityResult(
+                requestCode,
+                resultCode,
+                data
+        );
     }
 
     private void createBackup() {
@@ -140,7 +250,9 @@ public class DatabaseBackupActivity extends Activity {
 
             if (!"ok".equalsIgnoreCase(result)) {
                 backupFile.delete();
-                throw new IOException("Backup verification failed: " + result);
+                throw new IOException(
+                        "Backup verification failed: " + result
+                );
             }
 
             statusText.setText(
@@ -193,7 +305,10 @@ public class DatabaseBackupActivity extends Activity {
                 .append("\n\n");
 
             SimpleDateFormat dateFormat =
-                new SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US);
+                new SimpleDateFormat(
+                        "dd-MM-yyyy HH:mm:ss",
+                        Locale.US
+                );
 
             for (File file : files) {
 
@@ -209,7 +324,8 @@ public class DatabaseBackupActivity extends Activity {
 
                 report.append("SIZE: ")
                     .append(String.format(
-                        Locale.US, "%.2f KB",
+                        Locale.US,
+                        "%.2f KB",
                         file.length() / 1024.0
                     ))
                     .append("\n");
@@ -267,7 +383,10 @@ public class DatabaseBackupActivity extends Activity {
             .append("\n\n");
 
         SimpleDateFormat dateFormat =
-            new SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US);
+            new SimpleDateFormat(
+                    "dd-MM-yyyy HH:mm:ss",
+                    Locale.US
+            );
 
         for (File file : files) {
 
@@ -283,7 +402,8 @@ public class DatabaseBackupActivity extends Activity {
 
             report.append("SIZE: ")
                 .append(String.format(
-                    Locale.US, "%.2f KB",
+                    Locale.US,
+                    "%.2f KB",
                     file.length() / 1024.0
                 ))
                 .append("\n\n");
