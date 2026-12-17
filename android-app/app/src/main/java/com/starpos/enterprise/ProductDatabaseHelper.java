@@ -7,6 +7,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
+import android.util.Log;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -19,6 +20,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "star_pos.db";
     private static final int DB_VERSION = 5;
+
+    private static final String BACKUP_TAG = "STAR_POS_BACKUP";
 
     private final Context appContext;
 
@@ -77,7 +80,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             );
         }
 
-        // Backup request is made only after the lock is released.
+        // Backup is requested only after database lock is released.
         if (backupCondition != null &&
                 backupCondition.shouldBackup(result)) {
 
@@ -87,8 +90,38 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         return result;
     }
 
+    // =====================================================
+    // AUTOMATIC BACKUP QUEUE INTEGRATION
+    // =====================================================
+
     private void requestAutomaticBackup() {
-        AutomaticBackupWorkScheduler.schedule(appContext);
+
+        try {
+
+            // STEP 1: Save backup request in persistent queue.
+
+            BackupQueueDatabase queue =
+                    BackupQueueDatabase.getInstance(appContext);
+
+            queue.enqueueRequest("DATABASE_CHANGE");
+
+            // STEP 2: Schedule backup worker.
+
+            AutomaticBackupWorkScheduler.schedule(appContext);
+
+            Log.i(
+                    BACKUP_TAG,
+                    "Automatic backup request queued successfully."
+            );
+
+        } catch (Exception e) {
+
+            Log.e(
+                    BACKUP_TAG,
+                    "Could not enqueue automatic backup request.",
+                    e
+            );
+        }
     }
 
     // =====================================================
@@ -1675,7 +1708,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     }
                 }
 
-                // Local variable can be changed inside this lambda.
                 double actualPaidAmount = paidAmount;
 
                 if (actualPaidAmount == -1) {
@@ -1836,6 +1868,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 }
 
                 // CUSTOMER LEDGER
+
                 if (customerId > 0) {
 
                     Cursor balanceCursor = db.query(
