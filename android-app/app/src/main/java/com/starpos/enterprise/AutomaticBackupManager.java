@@ -8,12 +8,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
-import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -30,50 +27,19 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-/**
- * STAR POS Enterprise
- *
- * Automatic Database Backup Manager
- *
- * Features:
- * - Serialized backup execution
- * - Request coalescing
- * - Exclusive database snapshot lock
- * - SQLite VACUUM INTO snapshots
- * - Integrity verification
- * - Schema verification
- * - SHA-256 checksum
- * - Detailed metadata verification
- * - Temporary file handling
- * - Safe file promotion
- * - Callback delivery on main thread
- * - No automatic deletion of old backups
- */
 public final class AutomaticBackupManager {
 
     private static final String TAG = "STAR_POS_BACKUP";
 
-    private static final String BACKUP_FOLDER =
-            "STAR_POS_BACKUPS";
-
-    private static final String BACKUP_PREFIX =
-            "STAR_POS_";
-
-    private static final String BACKUP_EXTENSION =
-            ".db";
-
-    private static final String META_EXTENSION =
-            ".meta";
-
-    private static final String TEMP_SUFFIX =
-            ".tmp";
+    private static final String BACKUP_FOLDER = "STAR_POS_BACKUPS";
+    private static final String BACKUP_PREFIX = "STAR_POS_";
+    private static final String BACKUP_EXTENSION = ".db";
+    private static final String META_EXTENSION = ".meta";
+    private static final String TEMP_SUFFIX = ".tmp";
 
     private static final long DEBOUNCE_SECONDS = 3;
-
     private static final long MINIMUM_DATABASE_VERSION = 5;
-
-    private static final long MINIMUM_FREE_SPACE =
-            5L * 1024L * 1024L;
+    private static final long MINIMUM_FREE_SPACE = 5L * 1024L * 1024L;
 
     private static final Object LOCK = new Object();
 
@@ -83,7 +49,7 @@ public final class AutomaticBackupManager {
     private static final Handler MAIN_HANDLER =
             new Handler(Looper.getMainLooper());
 
-    private static final List<BackupCallback> PENDING_CALLBACKS =
+    private static final List<BackupRequest> PENDING_REQUESTS =
             new ArrayList<>();
 
     private static final List<String> REQUIRED_TABLES =
@@ -102,15 +68,10 @@ public final class AutomaticBackupManager {
             );
 
     private static Context applicationContext;
-
     private static ScheduledFuture<?> pendingTask;
-
-    private static boolean backupRunning = false;
-
-    private static boolean backupRequestedAgain = false;
+    private static BackupBatch activeBatch;
 
     private AutomaticBackupManager() {
-        // Utility class.
     }
 
     // ---------------------------------------------------------
@@ -125,20 +86,108 @@ public final class AutomaticBackupManager {
     }
 
     // ---------------------------------------------------------
+    // BACKUP REQUEST
+    // ---------------------------------------------------------
+
+    private static final class BackupRequest {
+
+        final BackupCallback callback;
+
+        volatile boolean cancelled;
+        volatile boolean finished;
+
+        BackupBatch batch;
+
+        BackupRequest(BackupCallback callback) {
+            this.callback = callback;
+        }
+    }
+
+    // ---------------------------------------------------------
+    // BACKUP BATCH
+    // ---------------------------------------------------------
+
+    private static final class BackupBatch {
+
+        final List<BackupRequest> requests;
+
+        volatile boolean cancellationRequested;
+
+        BackupBatch(List<BackupRequest> requests) {
+            this.requests = requests;
+        }
+
+        boolean isCancellationRequested() {
+
+            if (cancellationRequested) {
+                return true;
+            }
+
+            synchronized (LOCK) {
+
+                for (BackupRequest request : requests) {
+
+                    if (!request.cancelled) {
+                        return false;
+                    }
+                }
+
+                cancellationRequested = true;
+                return true;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // CANCELLATION HANDLE
+    // ---------------------------------------------------------
+
+    public static final class BackupHandle {
+
+        private final BackupRequest request;
+
+        private BackupHandle(BackupRequest request) {
+            this.request = request;
+        }
+
+        public void cancel() {
+            cancelRequest(request);
+        }
+
+        public boolean isCancellationRequested() {
+            return request.cancelled;
+        }
+
+        public boolean isFinished() {
+            return request.finished;
+        }
+    }
+
+    // ---------------------------------------------------------
     // PUBLIC BACKUP REQUEST
     // ---------------------------------------------------------
 
-    public static void createBackup(
+    public static BackupHandle createBackup(
             Context context,
             BackupCallback callback
     ) {
 
+        BackupRequest request =
+                new BackupRequest(callback);
+
+        BackupHandle handle =
+                new BackupHandle(request);
+
         if (context == null) {
+
+            request.finished = true;
+
             notifyFailure(
-                    callback,
+                    request,
                     "Context دستیاب نہیں ہے۔"
             );
-            return;
+
+            return handle;
         }
 
         synchronized (LOCK) {
@@ -146,23 +195,89 @@ public final class AutomaticBackupManager {
             applicationContext =
                     context.getApplicationContext();
 
-            if (callback != null) {
-                PENDING_CALLBACKS.add(callback);
+            if (request.cancelled) {
+                request.finished = true;
+                return handle;
             }
 
-            if (backupRunning) {
+            PENDING_REQUESTS.add(request);
 
-                backupRequestedAgain = true;
+            if (activeBatch != null) {
 
                 Log.i(
                         TAG,
-                        "Backup already running. Another backup queued."
+                        "Backup running. New request queued."
+                );
+
+                return handle;
+            }
+
+            scheduleBackupLocked();
+        }
+
+        return handle;
+    }
+
+    // ---------------------------------------------------------
+    // CANCEL REQUEST
+    // ---------------------------------------------------------
+
+    private static void cancelRequest(
+            BackupRequest request
+    ) {
+
+        if (request == null) {
+            return;
+        }
+
+        synchronized (LOCK) {
+
+            if (request.finished ||
+                    request.cancelled) {
+                return;
+            }
+
+            request.cancelled = true;
+
+            /*
+             * Pending request has not started yet.
+             * Remove it without starting unnecessary backup.
+             */
+
+            if (request.batch == null) {
+
+                PENDING_REQUESTS.remove(request);
+
+                request.finished = true;
+
+                if (PENDING_REQUESTS.isEmpty() &&
+                        pendingTask != null) {
+
+                    pendingTask.cancel(false);
+                    pendingTask = null;
+                }
+
+                Log.i(
+                        TAG,
+                        "Pending backup request cancelled."
                 );
 
                 return;
             }
 
-            scheduleBackupLocked();
+            /*
+             * Active batch:
+             * Cancel the actual operation only when
+             * every request in this batch is cancelled.
+             */
+
+            if (request.batch.isCancellationRequested()) {
+
+                Log.i(
+                        TAG,
+                        "All requests in active backup batch cancelled."
+                );
+            }
         }
     }
 
@@ -172,10 +287,18 @@ public final class AutomaticBackupManager {
 
     private static void scheduleBackupLocked() {
 
+        if (PENDING_REQUESTS.isEmpty()) {
+            return;
+        }
+
+        if (activeBatch != null) {
+            return;
+        }
+
         if (pendingTask != null &&
                 !pendingTask.isDone()) {
 
-            pendingTask.cancel(false);
+            return;
         }
 
         try {
@@ -192,13 +315,19 @@ public final class AutomaticBackupManager {
 
             Log.e(TAG, "Backup scheduling failed.", e);
 
-            List<BackupCallback> failedCallbacks =
-                    new ArrayList<>(PENDING_CALLBACKS);
+            List<BackupRequest> failedRequests =
+                    new ArrayList<>(PENDING_REQUESTS);
 
-            PENDING_CALLBACKS.clear();
+            PENDING_REQUESTS.clear();
+
+            pendingTask = null;
+
+            for (BackupRequest request : failedRequests) {
+                request.finished = true;
+            }
 
             notifyFailures(
-                    failedCallbacks,
+                    failedRequests,
                     "Backup schedule نہیں ہو سکا: " +
                             safeMessage(e)
             );
@@ -212,42 +341,72 @@ public final class AutomaticBackupManager {
     private static void startBackup() {
 
         final Context context;
-
-        final List<BackupCallback> currentCallbacks;
+        final BackupBatch batch;
 
         synchronized (LOCK) {
 
             pendingTask = null;
 
-            if (backupRunning) {
-                backupRequestedAgain = true;
+            if (activeBatch != null) {
+                return;
+            }
+
+            if (PENDING_REQUESTS.isEmpty()) {
                 return;
             }
 
             if (applicationContext == null) {
 
-                List<BackupCallback> failedCallbacks =
-                        new ArrayList<>(PENDING_CALLBACKS);
+                List<BackupRequest> failedRequests =
+                        new ArrayList<>(PENDING_REQUESTS);
 
-                PENDING_CALLBACKS.clear();
+                PENDING_REQUESTS.clear();
+
+                for (BackupRequest request : failedRequests) {
+                    request.finished = true;
+                }
 
                 notifyFailures(
-                        failedCallbacks,
+                        failedRequests,
                         "Application Context دستیاب نہیں۔"
                 );
 
                 return;
             }
 
-            backupRunning = true;
-            backupRequestedAgain = false;
+            List<BackupRequest> currentRequests =
+                    new ArrayList<>(PENDING_REQUESTS);
+
+            PENDING_REQUESTS.clear();
+
+            List<BackupRequest> activeRequests =
+                    new ArrayList<>();
+
+            for (BackupRequest request : currentRequests) {
+
+                if (!request.cancelled) {
+
+                    activeRequests.add(request);
+                } else {
+
+                    request.finished = true;
+                }
+            }
+
+            if (activeRequests.isEmpty()) {
+                scheduleBackupLocked();
+                return;
+            }
+
+            batch = new BackupBatch(activeRequests);
+
+            for (BackupRequest request : activeRequests) {
+                request.batch = batch;
+            }
+
+            activeBatch = batch;
 
             context = applicationContext;
-
-            currentCallbacks =
-                    new ArrayList<>(PENDING_CALLBACKS);
-
-            PENDING_CALLBACKS.clear();
         }
 
         File createdBackup = null;
@@ -255,7 +414,14 @@ public final class AutomaticBackupManager {
 
         try {
 
-            createdBackup = performBackup(context);
+            checkCancellation(batch);
+
+            createdBackup = performBackup(
+                    context,
+                    batch
+            );
+
+            checkCancellation(batch);
 
             Log.i(
                     TAG,
@@ -263,40 +429,128 @@ public final class AutomaticBackupManager {
                             createdBackup.getAbsolutePath()
             );
 
-        } catch (InterruptedException e) {
-
-            Thread.currentThread().interrupt();
-
-            failure = "Backup عمل درمیان میں روک دیا گیا۔";
-
-            Log.e(TAG, "Backup interrupted.", e);
-
         } catch (Exception e) {
 
-            failure = safeMessage(e);
+            if (batch.isCancellationRequested()) {
 
-            Log.e(TAG, "Backup failed.", e);
-
-        } finally {
-
-            if (createdBackup != null) {
-
-                notifySuccess(
-                        currentCallbacks,
-                        createdBackup
+                Log.i(
+                        TAG,
+                        "Backup safely cancelled."
                 );
 
             } else {
 
-                notifyFailures(
-                        currentCallbacks,
+                failure = safeMessage(e);
+
+                Log.e(
+                        TAG,
+                        "Backup failed.",
+                        e
+                );
+            }
+
+        } finally {
+
+            completeBatch(
+                    batch,
+                    createdBackup,
+                    failure
+            );
+        }
+    }
+
+    // ---------------------------------------------------------
+    // COMPLETE BATCH
+    // ---------------------------------------------------------
+
+    private static void completeBatch(
+            BackupBatch batch,
+            File backupFile,
+            String failure
+    ) {
+
+        boolean cancelled =
+                batch.isCancellationRequested();
+
+        for (BackupRequest request : batch.requests) {
+
+            request.finished = true;
+
+            if (request.cancelled) {
+                continue;
+            }
+
+            if (cancelled) {
+                continue;
+            }
+
+            if (backupFile != null) {
+
+                notifySuccess(
+                        request,
+                        backupFile
+                );
+
+            } else {
+
+                notifyFailure(
+                        request,
                         failure == null
                                 ? "Unknown backup error."
                                 : failure
                 );
             }
+        }
 
-            finishBackup();
+        synchronized (LOCK) {
+
+            if (activeBatch == batch) {
+                activeBatch = null;
+            }
+
+            for (BackupRequest request : batch.requests) {
+                request.batch = null;
+            }
+
+            if (!PENDING_REQUESTS.isEmpty()) {
+
+                Log.i(
+                        TAG,
+                        "Processing queued backup requests."
+                );
+
+                scheduleBackupLocked();
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // CANCELLATION CHECK
+    // ---------------------------------------------------------
+
+    private static void checkCancellation(
+            BackupBatch batch
+    ) throws Exception {
+
+        if (Thread.currentThread().isInterrupted()) {
+
+            throw new InterruptedException(
+                    "Backup thread interrupted."
+            );
+        }
+
+        if (batch != null &&
+                batch.isCancellationRequested()) {
+
+            throw new BackupCancelledException();
+        }
+    }
+
+    private static final class BackupCancelledException
+            extends Exception {
+
+        BackupCancelledException() {
+            super("Backup cancellation requested.");
         }
     }
 
@@ -305,7 +559,8 @@ public final class AutomaticBackupManager {
     // ---------------------------------------------------------
 
     private static File performBackup(
-            Context context
+            Context context,
+            BackupBatch batch
     ) throws Exception {
 
         ProductDatabaseHelper helper = null;
@@ -321,12 +576,15 @@ public final class AutomaticBackupManager {
 
         try {
 
+            checkCancellation(batch);
+
             File backupDirectory =
                     getBackupDirectory(context);
 
             if (!backupDirectory.exists()) {
 
                 if (!backupDirectory.mkdirs()) {
+
                     throw new Exception(
                             "Backup directory نہیں بن سکی۔"
                     );
@@ -334,12 +592,14 @@ public final class AutomaticBackupManager {
             }
 
             if (!backupDirectory.isDirectory()) {
+
                 throw new Exception(
                         "Backup path ایک Directory نہیں ہے۔"
                 );
             }
 
             if (!backupDirectory.canWrite()) {
+
                 throw new Exception(
                         "Backup directory میں Write permission نہیں۔"
                 );
@@ -355,6 +615,8 @@ public final class AutomaticBackupManager {
                         "Storage میں 5 MB سے کم جگہ باقی ہے۔"
                 );
             }
+
+            checkCancellation(batch);
 
             String uniqueName =
                     createUniqueBackupName();
@@ -389,17 +651,16 @@ public final class AutomaticBackupManager {
                 );
             }
 
+            checkCancellation(batch);
+
             /*
-             * IMPORTANT:
-             * Acquire exclusive snapshot lock before opening
-             * the main database for backup.
-             *
-             * Database writes using DatabaseOperationLock
-             * must wait until this snapshot is completed.
+             * Exclusive database snapshot lock.
              */
 
             snapshotGuard =
                     DatabaseOperationLock.acquireBackupSnapshot();
+
+            checkCancellation(batch);
 
             helper = new ProductDatabaseHelper(context);
 
@@ -427,13 +688,16 @@ public final class AutomaticBackupManager {
 
             verifyRequiredTables(sourceDatabase);
 
+            checkCancellation(batch);
+
             String destinationPath =
                     temporaryDatabase.getAbsolutePath()
                             .replace("'", "''");
 
             /*
-             * VACUUM INTO creates a consistent SQLite snapshot.
-             * Original database is never overwritten.
+             * SQLite VACUUM INTO is a native operation.
+             * It is not forcibly interrupted.
+             * Cancellation is checked immediately afterward.
              */
 
             sourceDatabase.execSQL(
@@ -441,6 +705,8 @@ public final class AutomaticBackupManager {
                             destinationPath +
                             "'"
             );
+
+            checkCancellation(batch);
 
             if (!temporaryDatabase.exists() ||
                     temporaryDatabase.length() <= 0) {
@@ -455,8 +721,15 @@ public final class AutomaticBackupManager {
                     sourceVersion
             );
 
+            checkCancellation(batch);
+
             String sha256 =
-                    calculateSHA256(temporaryDatabase);
+                    calculateSHA256Internal(
+                            temporaryDatabase,
+                            batch
+                    );
+
+            checkCancellation(batch);
 
             if (sha256 == null ||
                     sha256.length() != 64) {
@@ -473,12 +746,16 @@ public final class AutomaticBackupManager {
                     sha256
             );
 
+            checkCancellation(batch);
+
             verifyMetadata(
                     temporaryMetadata,
                     temporaryDatabase,
                     sourceVersion,
                     sha256
             );
+
+            checkCancellation(batch);
 
             /*
              * Promote verified temporary files.
@@ -489,22 +766,29 @@ public final class AutomaticBackupManager {
                     finalDatabase
             );
 
+            checkCancellation(batch);
+
             moveFileSafely(
                     temporaryMetadata,
                     finalMetadata
             );
 
-            /*
-             * Verify final database after promotion.
-             */
+            checkCancellation(batch);
 
             verifyBackupDatabase(
                     finalDatabase,
                     sourceVersion
             );
 
+            checkCancellation(batch);
+
             String finalHash =
-                    calculateSHA256(finalDatabase);
+                    calculateSHA256Internal(
+                            finalDatabase,
+                            batch
+                    );
+
+            checkCancellation(batch);
 
             if (!sha256.equalsIgnoreCase(finalHash)) {
 
@@ -520,6 +804,8 @@ public final class AutomaticBackupManager {
                     finalHash
             );
 
+            checkCancellation(batch);
+
             completed = true;
 
             return finalDatabase;
@@ -527,8 +813,7 @@ public final class AutomaticBackupManager {
         } finally {
 
             /*
-             * Close database helper before releasing
-             * exclusive snapshot lock.
+             * Close helper before releasing snapshot lock.
              */
 
             try {
@@ -550,6 +835,7 @@ public final class AutomaticBackupManager {
                 if (snapshotGuard != null) {
 
                     try {
+
                         snapshotGuard.close();
 
                     } catch (Exception e) {
@@ -564,10 +850,8 @@ public final class AutomaticBackupManager {
             }
 
             /*
-             * Remove only incomplete files belonging
-             * to this backup operation.
-             *
-             * Successful backups are never deleted.
+             * Delete only files belonging to this
+             * incomplete operation.
              */
 
             if (!completed) {
@@ -589,6 +873,7 @@ public final class AutomaticBackupManager {
     ) throws Exception {
 
         if (context == null) {
+
             throw new Exception(
                     "Context دستیاب نہیں ہے۔"
             );
@@ -600,6 +885,7 @@ public final class AutomaticBackupManager {
                 );
 
         if (documentsDirectory == null) {
+
             throw new Exception(
                     "App Documents storage دستیاب نہیں۔"
             );
@@ -653,6 +939,7 @@ public final class AutomaticBackupManager {
             );
 
             if (!cursor.moveToFirst()) {
+
                 throw new Exception(
                         "Database version پڑھا نہیں جا سکا۔"
                 );
@@ -731,6 +1018,7 @@ public final class AutomaticBackupManager {
             );
 
             if (!cursor.moveToFirst()) {
+
                 throw new Exception(
                         "SQLite integrity check کا نتیجہ نہیں ملا۔"
                 );
@@ -813,11 +1101,26 @@ public final class AutomaticBackupManager {
     }
 
     // ---------------------------------------------------------
-    // SHA-256
+    // PUBLIC SHA-256
     // ---------------------------------------------------------
 
     public static String calculateSHA256(
             File file
+    ) throws Exception {
+
+        return calculateSHA256Internal(
+                file,
+                null
+        );
+    }
+
+    // ---------------------------------------------------------
+    // CANCELLABLE SHA-256
+    // ---------------------------------------------------------
+
+    private static String calculateSHA256Internal(
+            File file,
+            BackupBatch batch
     ) throws Exception {
 
         if (file == null ||
@@ -841,6 +1144,8 @@ public final class AutomaticBackupManager {
 
             while ((bytesRead = input.read(buffer)) != -1) {
 
+                checkCancellation(batch);
+
                 digest.update(
                         buffer,
                         0,
@@ -848,6 +1153,8 @@ public final class AutomaticBackupManager {
                 );
             }
         }
+
+        checkCancellation(batch);
 
         byte[] hashBytes =
                 digest.digest();
@@ -999,12 +1306,14 @@ public final class AutomaticBackupManager {
                 properties.getProperty("sha256", "");
 
         if (!"STAR_POS_BACKUP_V1".equals(format)) {
+
             throw new Exception(
                     "Backup metadata format درست نہیں۔"
             );
         }
 
         if (!databaseFile.getName().equals(databaseName)) {
+
             throw new Exception(
                     "Metadata میں Database filename درست نہیں۔"
             );
@@ -1029,18 +1338,21 @@ public final class AutomaticBackupManager {
         }
 
         if (storedVersion != expectedVersion) {
+
             throw new Exception(
                     "Metadata Database Version match نہیں ہوا۔"
             );
         }
 
         if (createdAt <= 0) {
+
             throw new Exception(
                     "Metadata creation time درست نہیں۔"
             );
         }
 
         if (storedSize != databaseFile.length()) {
+
             throw new Exception(
                     "Metadata file size match نہیں ہوا۔"
             );
@@ -1055,6 +1367,7 @@ public final class AutomaticBackupManager {
         }
 
         if (!storedHash.equalsIgnoreCase(expectedHash)) {
+
             throw new Exception(
                     "Backup metadata hash match نہیں ہوا۔"
             );
@@ -1122,7 +1435,7 @@ public final class AutomaticBackupManager {
     }
 
     // ---------------------------------------------------------
-    // SAFE TEMPORARY FILE CLEANUP
+    // TEMPORARY FILE CLEANUP
     // ---------------------------------------------------------
 
     private static void deleteTemporaryFile(
@@ -1156,67 +1469,36 @@ public final class AutomaticBackupManager {
     }
 
     // ---------------------------------------------------------
-    // FINISH BACKUP
-    // ---------------------------------------------------------
-
-    private static void finishBackup() {
-
-        synchronized (LOCK) {
-
-            backupRunning = false;
-
-            boolean anotherBackupRequired =
-                    backupRequestedAgain ||
-                            !PENDING_CALLBACKS.isEmpty();
-
-            backupRequestedAgain = false;
-
-            if (anotherBackupRequired) {
-
-                Log.i(
-                        TAG,
-                        "Processing queued backup request."
-                );
-
-                scheduleBackupLocked();
-            }
-        }
-    }
-
-    // ---------------------------------------------------------
     // CALLBACK SUCCESS
     // ---------------------------------------------------------
 
     private static void notifySuccess(
-            List<BackupCallback> callbacks,
+            BackupRequest request,
             File backupFile
     ) {
 
-        if (callbacks == null ||
-                callbacks.isEmpty()) {
+        if (request == null ||
+                request.callback == null) {
             return;
         }
 
         MAIN_HANDLER.post(() -> {
 
-            for (BackupCallback callback : callbacks) {
+            if (request.cancelled) {
+                return;
+            }
 
-                if (callback == null) {
-                    continue;
-                }
+            try {
 
-                try {
+                request.callback.onSuccess(backupFile);
 
-                    callback.onSuccess(backupFile);
+            } catch (Exception e) {
 
-                } catch (Exception e) {
-
-                    Log.e(
-                            TAG,
-                            "Backup success callback failed.",
-                            e
-                    );
-                }
+                Log.e(
+                        TAG,
+                        "Backup success callback failed.",
+                        e
+                );
             }
         });
     }
@@ -1226,19 +1508,24 @@ public final class AutomaticBackupManager {
     // ---------------------------------------------------------
 
     private static void notifyFailure(
-            BackupCallback callback,
+            BackupRequest request,
             String error
     ) {
 
-        if (callback == null) {
+        if (request == null ||
+                request.callback == null) {
             return;
         }
 
         MAIN_HANDLER.post(() -> {
 
+            if (request.cancelled) {
+                return;
+            }
+
             try {
 
-                callback.onFailure(error);
+                request.callback.onFailure(error);
 
             } catch (Exception e) {
 
@@ -1251,38 +1538,27 @@ public final class AutomaticBackupManager {
         });
     }
 
+    // ---------------------------------------------------------
+    // MULTIPLE CALLBACK FAILURES
+    // ---------------------------------------------------------
+
     private static void notifyFailures(
-            List<BackupCallback> callbacks,
+            List<BackupRequest> requests,
             String error
     ) {
 
-        if (callbacks == null ||
-                callbacks.isEmpty()) {
+        if (requests == null ||
+                requests.isEmpty()) {
             return;
         }
 
-        MAIN_HANDLER.post(() -> {
+        for (BackupRequest request : requests) {
 
-            for (BackupCallback callback : callbacks) {
-
-                if (callback == null) {
-                    continue;
-                }
-
-                try {
-
-                    callback.onFailure(error);
-
-                } catch (Exception e) {
-
-                    Log.e(
-                            TAG,
-                            "Backup failure callback failed.",
-                            e
-                    );
-                }
-            }
-        });
+            notifyFailure(
+                    request,
+                    error
+            );
+        }
     }
 
     // ---------------------------------------------------------
