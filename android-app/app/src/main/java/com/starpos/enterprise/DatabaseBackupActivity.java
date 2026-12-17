@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Bundle;
 import android.os.Environment;
 import android.view.Gravity;
@@ -12,24 +14,51 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 
 public class DatabaseBackupActivity extends Activity {
+
+    private static final String TAG = "STAR_POS_BACKUP";
+
+    private static final int REQUIRED_DB_VERSION = 5;
+
+    private static final String DB_NAME = "star_pos.db";
+
+    private static final String PREFS =
+            "STAR_POS_DRIVE_SETTINGS";
+
+    private static final String KEY_CONNECTED =
+            "drive_connected";
+
+    private static final String UPLOADED_PREFIX =
+            "uploaded_";
+
+    private static final String[] REQUIRED_TABLES = {
+            "products",
+            "product_code_counter",
+            "sales",
+            "sale_items",
+            "bill_counter",
+            "suppliers",
+            "purchases",
+            "purchase_items",
+            "purchase_counter",
+            "customers",
+            "customer_transactions"
+    };
 
     private TextView statusText;
 
@@ -40,15 +69,12 @@ public class DatabaseBackupActivity extends Activity {
     private Button viewDriveBackupsButton;
 
     private ProductDatabaseHelper helper;
+
     private File backupFolder;
 
     private GoogleDriveAuthManager driveAuthManager;
 
-    private static final String PREFS =
-            "STAR_POS_DRIVE_SETTINGS";
-
-    private static final String KEY_CONNECTED =
-            "drive_connected";
+    private volatile boolean operationRunning = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,23 +85,53 @@ public class DatabaseBackupActivity extends Activity {
         driveAuthManager =
                 new GoogleDriveAuthManager(this);
 
+        File documents = getExternalFilesDir(
+                Environment.DIRECTORY_DOCUMENTS
+        );
+
+        if (documents == null) {
+            Toast.makeText(
+                    this,
+                    "Backup storage is unavailable.",
+                    Toast.LENGTH_LONG
+            ).show();
+
+            finish();
+            return;
+        }
+
         backupFolder = new File(
-                getExternalFilesDir(
-                        Environment.DIRECTORY_DOCUMENTS
-                ),
+                documents,
                 "STAR_POS_BACKUPS"
         );
 
+        createInterface();
+
+        updateDriveButton();
+
+        showBackupList();
+    }
+
+    // -------------------------------------------------
+    // USER INTERFACE
+    // -------------------------------------------------
+
+    private void createInterface() {
+
         LinearLayout root = new LinearLayout(this);
+
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(20, 20, 20, 20);
         root.setBackgroundColor(0xFFF2F5FA);
 
         TextView title = new TextView(this);
+
         title.setText("STAR POS BACKUP MANAGER");
         title.setTextSize(23);
+        title.setTextColor(0xFF172033);
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, 15, 0, 20);
+
         root.addView(title);
 
         backupButton = new Button(this);
@@ -101,24 +157,27 @@ public class DatabaseBackupActivity extends Activity {
         root.addView(viewDriveBackupsButton);
 
         ScrollView scrollView = new ScrollView(this);
+
         scrollView.setFillViewport(true);
 
         statusText = new TextView(this);
+
         statusText.setTextSize(15);
         statusText.setTextColor(0xFF172033);
         statusText.setPadding(12, 20, 12, 30);
 
         scrollView.addView(statusText);
 
-        LinearLayout.LayoutParams scrollParams =
+        LinearLayout.LayoutParams params =
                 new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         0,
                         1
                 );
 
-        scrollParams.topMargin = 12;
-        root.addView(scrollView, scrollParams);
+        params.topMargin = 12;
+
+        root.addView(scrollView, params);
 
         setContentView(root);
 
@@ -141,17 +200,78 @@ public class DatabaseBackupActivity extends Activity {
         viewDriveBackupsButton.setOnClickListener(
                 v -> loadGoogleDriveBackups()
         );
-
-        updateDriveButton();
-        showBackupList();
     }
+
+    private void setButtons(boolean enabled) {
+
+        backupButton.setEnabled(enabled);
+        verifyButton.setEnabled(enabled);
+        connectDriveButton.setEnabled(enabled);
+        syncDriveButton.setEnabled(enabled);
+        viewDriveBackupsButton.setEnabled(enabled);
+    }
+
+    private boolean beginOperation() {
+
+        if (operationRunning) {
+            return false;
+        }
+
+        operationRunning = true;
+
+        setButtons(false);
+
+        return true;
+    }
+
+    private void endOperation() {
+
+        operationRunning = false;
+
+        if (!isFinishing() && !isDestroyed()) {
+            setButtons(true);
+        }
+    }
+
+    private void showStatus(String message) {
+
+        if (!isFinishing() && !isDestroyed()) {
+            statusText.setText(message);
+        }
+    }
+
+    private void showToast(String message) {
+
+        if (!isFinishing() && !isDestroyed()) {
+            Toast.makeText(
+                    this,
+                    message,
+                    Toast.LENGTH_LONG
+            ).show();
+        }
+    }
+
+    private String getError(Exception e) {
+
+        String message = e.getMessage();
+
+        return message == null
+                ? e.getClass().getSimpleName()
+                : message;
+    }
+
+    // -------------------------------------------------
+    // GOOGLE DRIVE AUTHORIZATION
+    // -------------------------------------------------
 
     private void connectGoogleDrive() {
 
-        connectDriveButton.setEnabled(false);
+        if (!beginOperation()) {
+            return;
+        }
 
         statusText.setText(
-                "Connecting to Google Drive..."
+                "Requesting Google Drive permission..."
         );
 
         driveAuthManager.requestDriveAccess(
@@ -160,37 +280,37 @@ public class DatabaseBackupActivity extends Activity {
                     @Override
                     public void onSuccess(String accessToken) {
 
-                        SharedPreferences prefs =
-                                getSharedPreferences(
-                                        PREFS,
-                                        MODE_PRIVATE
-                                );
-
-                        prefs.edit()
-                                .putBoolean(KEY_CONNECTED, true)
+                        getSharedPreferences(
+                                PREFS,
+                                MODE_PRIVATE
+                        ).edit()
+                                .putBoolean(
+                                        KEY_CONNECTED,
+                                        true
+                                )
                                 .apply();
+
+                        endOperation();
 
                         updateDriveButton();
 
-                        statusText.setText(
+                        showStatus(
                                 "GOOGLE DRIVE PERMISSION GRANTED!\n\n" +
-                                "You can now use SYNC TO GOOGLE DRIVE."
+                                "You can now synchronize backups."
                         );
 
-                        Toast.makeText(
-                                DatabaseBackupActivity.this,
-                                "Google Drive permission granted!",
-                                Toast.LENGTH_LONG
-                        ).show();
+                        showToast(
+                                "Google Drive permission granted."
+                        );
                     }
 
                     @Override
                     public void onFailure(String error) {
 
-                        connectDriveButton.setEnabled(true);
+                        endOperation();
 
-                        statusText.setText(
-                                "GOOGLE DRIVE CONNECTION FAILED\n\n" +
+                        showStatus(
+                                "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
                                 error
                         );
                     }
@@ -207,7 +327,10 @@ public class DatabaseBackupActivity extends Activity {
                 );
 
         boolean connected =
-                prefs.getBoolean(KEY_CONNECTED, false);
+                prefs.getBoolean(
+                        KEY_CONNECTED,
+                        false
+                );
 
         connectDriveButton.setText(
                 connected
@@ -238,672 +361,339 @@ public class DatabaseBackupActivity extends Activity {
         );
     }
 
-    // GOOGLE DRIVE BACKUP LIST
-
-    private void loadGoogleDriveBackups() {
-
-        setButtons(false);
-
-        statusText.setText(
-                "Requesting Google Drive permission..."
-        );
-
-        driveAuthManager.requestDriveAccess(
-                new GoogleDriveAuthManager.AuthCallback() {
-
-                    @Override
-                    public void onSuccess(String accessToken) {
-
-                        statusText.setText(
-                                "Loading Google Drive backups..."
-                        );
-
-                        new Thread(() -> {
-
-                            try {
-
-                                List<DriveBackupInfo> backups =
-                                        DriveBackupListManager.getBackups(
-                                                accessToken
-                                        );
-
-                                runOnUiThread(() -> {
-
-                                    setButtons(true);
-
-                                    showGoogleDriveBackupDialog(
-                                            backups,
-                                            accessToken
-                                    );
-                                });
-
-                            } catch (Exception e) {
-
-                                String error = e.getMessage();
-
-                                runOnUiThread(() -> {
-
-                                    setButtons(true);
-
-                                    statusText.setText(
-                                            "GOOGLE DRIVE LIST FAILED\n\n" +
-                                            (error == null
-                                                    ? "Unknown error."
-                                                    : error)
-                                    );
-                                });
-                            }
-
-                        }).start();
-                    }
-
-                    @Override
-                    public void onFailure(String error) {
-
-                        setButtons(true);
-
-                        statusText.setText(
-                                "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
-                                error
-                        );
-                    }
-                }
-        );
-    }
-
-    private void showGoogleDriveBackupDialog(
-            List<DriveBackupInfo> backups,
-            String accessToken
-    ) {
-
-        if (backups == null || backups.isEmpty()) {
-
-            statusText.setText(
-                    "NO GOOGLE DRIVE BACKUPS FOUND."
-            );
-
-            Toast.makeText(
-                    this,
-                    "No STAR POS backups found.",
-                    Toast.LENGTH_LONG
-            ).show();
-
-            return;
-        }
-
-        String[] names = new String[backups.size()];
-
-        for (int i = 0; i < backups.size(); i++) {
-
-            DriveBackupInfo backup = backups.get(i);
-
-            names[i] =
-                    backup.getFileName()
-                    + "\nModified: "
-                    + backup.getModifiedTime();
-        }
-
-        AlertDialog dialog =
-                new AlertDialog.Builder(this)
-                .setTitle("GOOGLE DRIVE BACKUPS")
-                .setItems(names, (d, which) -> {
-
-                    DriveBackupInfo selected =
-                            backups.get(which);
-
-                    downloadSelectedBackup(
-                            selected,
-                            accessToken
-                    );
-                })
-                .setNegativeButton("CANCEL", null)
-                .create();
-
-        dialog.show();
-    }
-
-    // DOWNLOAD AND VERIFY SELECTED BACKUP
-
-    private void downloadSelectedBackup(
-            DriveBackupInfo selected,
-            String accessToken
-    ) {
-
-        setButtons(false);
-
-        statusText.setText(
-                "Downloading selected backup...\n\n" +
-                selected.getFileName()
-        );
-
-        new Thread(() -> {
-
-            try {
-
-                File downloadedFile =
-                        DriveBackupRestorer.downloadAndVerify(
-                                getApplicationContext(),
-                                selected.getFileId(),
-                                accessToken
-                        );
-
-                runOnUiThread(() -> {
-
-                    setButtons(true);
-
-                    statusText.setText(
-                            "GOOGLE DRIVE BACKUP VERIFIED!\n\n" +
-                            "File: " + selected.getFileName() +
-                            "\n\nSQLite Integrity Check: OK\n\n" +
-                            "Current database has NOT been changed."
-                    );
-
-                    new AlertDialog.Builder(
-                            DatabaseBackupActivity.this
-                    )
-                    .setTitle("BACKUP VERIFIED")
-                    .setMessage(
-                            "Backup verification successful!\n\n" +
-                            "RESTORE: Create a safety backup first, then prepare restore.\n\n" +
-                            "DOWNLOAD ONLY: Keep current database unchanged."
-                    )
-                    .setPositiveButton(
-                            "RESTORE THIS BACKUP",
-                            (dialog, which) ->
-                                    confirmRestore(downloadedFile)
-                    )
-                    .setNegativeButton(
-                            "DOWNLOAD ONLY",
-                            (dialog, which) -> {
-
-                                statusText.setText(
-                                        "BACKUP DOWNLOADED AND VERIFIED!\n\n" +
-                                        downloadedFile.getAbsolutePath() +
-                                        "\n\nCurrent database is unchanged."
-                                );
-
-                                Toast.makeText(
-                                        DatabaseBackupActivity.this,
-                                        "Download completed. No restore performed.",
-                                        Toast.LENGTH_LONG
-                                ).show();
-                            }
-                    )
-                    .show();
-
-                });
-
-            } catch (Exception e) {
-
-                String error = e.getMessage();
-
-                runOnUiThread(() -> {
-
-                    setButtons(true);
-
-                    statusText.setText(
-                            "BACKUP DOWNLOAD OR VERIFICATION FAILED\n\n" +
-                            (error == null
-                                    ? "Unknown error."
-                                    : error)
-                    );
-                });
-            }
-
-        }).start();
-    }
-
-    // RESTORE CONFIRMATION
-
-    private void confirmRestore(File downloadedFile) {
-
-        new AlertDialog.Builder(this)
-                .setTitle("WARNING: DATABASE RESTORE")
-                .setMessage(
-                        "آپ STAR POS کا موجودہ ڈیٹا تبدیل کرنے والے ہیں۔\n\n" +
-                        "Restore سے پہلے موجودہ ڈیٹا کا Safety Backup بنایا جائے گا۔\n\n" +
-                        "کیا آپ واقعی Restore کرنا چاہتے ہیں؟"
-                )
-                .setPositiveButton(
-                        "YES, PREPARE RESTORE",
-                        (dialog, which) ->
-                                prepareRestore(downloadedFile)
-                )
-                .setNegativeButton("CANCEL", null)
-                .show();
-    }
-
-    private void prepareRestore(File downloadedFile) {
-
-        setButtons(false);
-
-        statusText.setText(
-                "Preparing safe database restore...\n\n" +
-                "Creating safety backup. Please wait."
-        );
-
-        new Thread(() -> {
-
-            try {
-
-                DatabaseRestoreManager restoreManager =
-                        new DatabaseRestoreManager(
-                                getApplicationContext()
-                        );
-
-                File safetyBackup =
-                        restoreManager.prepareRestore(downloadedFile);
-
-                runOnUiThread(() -> {
-
-                    statusText.setText(
-                            "RESTORE PREPARED SUCCESSFULLY!\n\n" +
-                            "Safety backup:\n" +
-                            safetyBackup.getAbsolutePath() +
-                            "\n\nYour current database has NOT been replaced yet."
-                    );
-
-                    new AlertDialog.Builder(
-                            DatabaseBackupActivity.this
-                    )
-                    .setTitle("RESTORE READY")
-                    .setMessage(
-                            "Safety Backup successfully created.\n\n" +
-                            "Now STAR POS must close completely.\n\n" +
-                            "Press CLOSE APP. Then manually open STAR POS again.\n\n" +
-                            "The pending restore will run automatically."
-                    )
-                    .setCancelable(false)
-                    .setPositiveButton(
-                            "CLOSE APP",
-                            (dialog, which) -> {
-
-                                if (helper != null) {
-                                    helper.close();
-                                    helper = null;
-                                }
-
-                                finishAffinity();
-
-                                android.os.Process.killProcess(
-                                        android.os.Process.myPid()
-                                );
-                            }
-                    )
-                    .show();
-
-                });
-
-            } catch (Exception e) {
-
-                String error = e.getMessage();
-
-                runOnUiThread(() -> {
-
-                    setButtons(true);
-
-                    statusText.setText(
-                            "RESTORE PREPARATION FAILED!\n\n" +
-                            "Your current database has not been replaced.\n\n" +
-                            (error == null
-                                    ? "Unknown error."
-                                    : error)
-                    );
-                });
-            }
-
-        }).start();
-    }
-
-    // GOOGLE DRIVE UPLOAD
-
-    private void syncToGoogleDrive() {
-
-        File[] files = getBackupFiles();
-
-        if (files.length == 0) {
-            statusText.setText(
-                    "No local backup files found."
-            );
-            return;
-        }
-
-        setButtons(false);
-
-        statusText.setText(
-                "Requesting Google Drive permission..."
-        );
-
-        driveAuthManager.requestDriveAccess(
-                new GoogleDriveAuthManager.AuthCallback() {
-
-                    @Override
-                    public void onSuccess(String accessToken) {
-
-                        statusText.setText(
-                                "Google permission received.\n\n" +
-                                "Preparing backup upload..."
-                        );
-
-                        new Thread(() ->
-                                uploadPendingBackups(
-                                        files,
-                                        accessToken
-                                )
-                        ).start();
-                    }
-
-                    @Override
-                    public void onFailure(String error) {
-
-                        runOnUiThread(() -> {
-
-                            setButtons(true);
-
-                            statusText.setText(
-                                    "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
-                                    error
-                            );
-                        });
-                    }
-                }
-        );
-    }
-
-    private void uploadPendingBackups(
-            File[] files,
-            String accessToken
-    ) {
-
-        SharedPreferences prefs =
-                getSharedPreferences(
-                        PREFS,
-                        MODE_PRIVATE
-                );
-
-        int uploaded = 0;
-        int alreadyUploaded = 0;
-
-        String failure = null;
-
-        for (File file : files) {
-
-            if (isFinishing()) {
-                return;
-            }
-
-            String preferenceKey =
-                    "uploaded_" + file.getName();
-
-            String existingId =
-                    prefs.getString(preferenceKey, null);
-
-            if (existingId != null &&
-                    !existingId.trim().isEmpty()) {
-
-                alreadyUploaded++;
-                continue;
-            }
-
-            try {
-
-                String response =
-                        DriveBackupUploader.uploadBackup(
-                                file,
-                                accessToken
-                        );
-
-                JSONObject json =
-                        new JSONObject(response);
-
-                String driveFileId =
-                        json.getString("id");
-
-                if (driveFileId == null ||
-                        driveFileId.trim().isEmpty()) {
-
-                    throw new IOException(
-                            "Google Drive file ID missing."
-                    );
-                }
-
-                boolean saved = prefs.edit()
-                        .putString(
-                                preferenceKey,
-                                driveFileId
-                        )
-                        .commit();
-
-                if (!saved) {
-                    throw new IOException(
-                            "Upload record could not be saved."
-                    );
-                }
-
-                uploaded++;
-
-            } catch (Exception e) {
-
-                failure = e.getMessage();
-
-                if (failure == null) {
-                    failure = "Unknown upload error.";
-                }
-
-                break;
-            }
-        }
-
-        final int finalUploaded = uploaded;
-        final int finalAlreadyUploaded = alreadyUploaded;
-        final String finalFailure = failure;
-
-        runOnUiThread(() -> {
-
-            setButtons(true);
-
-            StringBuilder report =
-                    new StringBuilder();
-
-            report.append("GOOGLE DRIVE SYNC REPORT\n\n");
-
-            report.append("New uploads: ")
-                    .append(finalUploaded)
-                    .append("\n");
-
-            report.append("Already uploaded: ")
-                    .append(finalAlreadyUploaded)
-                    .append("\n");
-
-            report.append("\nLocal backup files were kept safely.");
-
-            if (finalFailure != null) {
-
-                report.append("\n\nUPLOAD FAILED:\n")
-                        .append(finalFailure);
-
-            } else {
-
-                report.append("\n\nSYNC COMPLETED!");
-            }
-
-            statusText.setText(report.toString());
-
-            Toast.makeText(
-                    DatabaseBackupActivity.this,
-                    finalFailure == null
-                            ? "Drive sync completed!"
-                            : "Drive sync stopped. Check report.",
-                    Toast.LENGTH_LONG
-            ).show();
-        });
-    }
-
-    // CREATE LOCAL BACKUP
+    // -------------------------------------------------
+    // LOCAL BACKUP CREATION
+    // -------------------------------------------------
 
     private void createBackup() {
 
-        setButtons(false);
+        if (!beginOperation()) {
+            return;
+        }
 
-        statusText.setText("Creating backup...");
+        statusText.setText(
+                "Creating a consistent SQLite backup...\n\n" +
+                "Please wait."
+        );
 
-        try {
+        new Thread(() -> {
 
-            SQLiteDatabase db =
-                    helper.getWritableDatabase();
-
-            Cursor checkpoint = db.rawQuery(
-                    "PRAGMA wal_checkpoint(FULL)",
-                    null
-            );
+            File temporaryFile = null;
+            File finalFile = null;
 
             try {
 
-                if (checkpoint.moveToFirst() &&
-                        checkpoint.getInt(0) != 0) {
+                if (!backupFolder.exists() &&
+                        !backupFolder.mkdirs()) {
 
                     throw new IOException(
-                            "Database is busy."
+                            "Cannot create backup directory."
                     );
                 }
 
-            } finally {
-                checkpoint.close();
-            }
+                SQLiteDatabase db =
+                        helper.getWritableDatabase();
 
-            File databaseFile =
-                    getDatabasePath("star_pos.db");
+                String timestamp =
+                        new SimpleDateFormat(
+                                "yyyyMMdd_HHmmss_SSS",
+                                Locale.US
+                        ).format(new Date());
 
-            if (!databaseFile.exists()) {
-                throw new IOException(
-                        "Database not found."
+                String unique =
+                        UUID.randomUUID()
+                                .toString()
+                                .substring(0, 8);
+
+                String fileName =
+                        "STAR_POS_" +
+                        timestamp +
+                        "_" +
+                        unique +
+                        ".db";
+
+                finalFile = new File(
+                        backupFolder,
+                        fileName
                 );
-            }
 
-            if (!backupFolder.exists() &&
-                    !backupFolder.mkdirs()) {
-
-                throw new IOException(
-                        "Cannot create backup folder."
+                temporaryFile = new File(
+                        backupFolder,
+                        fileName + ".tmp"
                 );
-            }
 
-            String timestamp =
-                    new SimpleDateFormat(
-                            "yyyyMMdd_HHmmss_SSS",
-                            Locale.US
-                    ).format(new Date());
+                if (temporaryFile.exists() &&
+                        !temporaryFile.delete()) {
 
-            File backupFile = new File(
-                    backupFolder,
-                    "STAR_POS_" + timestamp + ".db"
-            );
+                    throw new IOException(
+                            "Cannot clear temporary backup."
+                    );
+                }
 
-            copyDatabase(
-                    databaseFile,
-                    backupFile
-            );
+                if (finalFile.exists()) {
 
-            String result =
-                    checkDatabase(backupFile);
+                    throw new IOException(
+                            "Backup filename already exists."
+                    );
+                }
 
-            if (!"ok".equalsIgnoreCase(result)) {
+                // VACUUM INTO creates a consistent SQLite snapshot.
+                // It includes committed WAL changes.
 
-                backupFile.delete();
+                String path =
+                        temporaryFile.getAbsolutePath()
+                                .replace("'", "''");
 
-                throw new IOException(
-                        "Backup verification failed: " + result
+                db.execSQL(
+                        "VACUUM INTO '" + path + "'"
                 );
+
+                if (!temporaryFile.exists() ||
+                        temporaryFile.length() <= 0) {
+
+                    throw new IOException(
+                            "SQLite did not create a valid backup file."
+                    );
+                }
+
+                verifyDatabaseOrThrow(temporaryFile);
+
+                // Rename only after successful verification.
+
+                if (!temporaryFile.renameTo(finalFile)) {
+
+                    throw new IOException(
+                            "Cannot finalize backup file."
+                    );
+                }
+
+                verifyDatabaseOrThrow(finalFile);
+
+                File completedFile = finalFile;
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(
+                            "BACKUP CREATED SUCCESSFULLY!\n\n" +
+                            "File: " + completedFile.getName() +
+                            "\n\nSize: " +
+                            formatSize(completedFile.length()) +
+                            "\n\nSQLite Integrity: OK\n" +
+                            "Database Version: 5\n" +
+                            "Required Tables: VERIFIED"
+                    );
+
+                    showToast(
+                            "Backup created and verified successfully."
+                    );
+
+                    showBackupList();
+                });
+
+            } catch (Exception e) {
+
+                if (temporaryFile != null &&
+                        temporaryFile.exists()) {
+                    temporaryFile.delete();
+                }
+
+                if (finalFile != null &&
+                        finalFile.exists()) {
+                    finalFile.delete();
+                }
+
+                String error = getError(e);
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(
+                            "BACKUP FAILED!\n\n" + error
+                    );
+                });
             }
 
-            statusText.setText(
-                    "BACKUP CREATED SUCCESSFULLY!\n" +
-                    "Verification: VALID\n\n" +
-                    "File: " + backupFile.getName()
+        }).start();
+    }
+
+    // -------------------------------------------------
+    // DATABASE VALIDATION
+    // -------------------------------------------------
+
+    private void verifyDatabaseOrThrow(File file)
+            throws Exception {
+
+        String result = checkDatabase(file);
+
+        if (!"ok".equalsIgnoreCase(result)) {
+
+            throw new IOException(
+                    "Database verification failed: " + result
             );
-
-            Toast.makeText(
-                    this,
-                    "Backup created successfully!",
-                    Toast.LENGTH_LONG
-            ).show();
-
-            showBackupList();
-
-        } catch (Exception e) {
-
-            statusText.setText(
-                    "BACKUP FAILED!\n\n" +
-                    e.getMessage()
-            );
-
-        } finally {
-            setButtons(true);
         }
     }
 
-    // VERIFY LOCAL BACKUPS
+    private String checkDatabase(File file) {
 
-    private void verifyAllBackups() {
-
-        setButtons(false);
-
-        statusText.setText("Checking backups...");
+        SQLiteDatabase database = null;
+        Cursor cursor = null;
 
         try {
 
-            File[] files = getBackupFiles();
+            if (file == null ||
+                    !file.exists() ||
+                    file.length() <= 0) {
 
-            if (files.length == 0) {
-
-                statusText.setText(
-                        "No backup files found."
-                );
-
-                return;
+                return "File missing or empty.";
             }
 
-            StringBuilder report =
-                    new StringBuilder();
-
-            int valid = 0;
-            int invalid = 0;
-
-            report.append(
-                    "BACKUP VERIFICATION REPORT\n\n"
+            database = SQLiteDatabase.openDatabase(
+                    file.getAbsolutePath(),
+                    null,
+                    SQLiteDatabase.OPEN_READONLY
             );
 
-            report.append("Total files: ")
-                    .append(files.length)
-                    .append("\n\n");
+            // Check SQLite integrity.
 
-            SimpleDateFormat dateFormat =
-                    new SimpleDateFormat(
-                            "dd-MM-yyyy HH:mm:ss",
-                            Locale.US
-                    );
+            cursor = database.rawQuery(
+                    "PRAGMA integrity_check",
+                    null
+            );
 
-            for (File file : files) {
+            if (!cursor.moveToFirst()) {
+                return "Integrity check returned no result.";
+            }
 
-                report.append("FILE: ")
-                        .append(file.getName())
-                        .append("\n");
+            String integrity =
+                    cursor.getString(0);
 
-                report.append("DATE: ")
-                        .append(dateFormat.format(
-                                new Date(file.lastModified())
-                        ))
-                        .append("\n");
+            cursor.close();
+            cursor = null;
 
-                report.append("SIZE: ")
-                        .append(String.format(
-                                Locale.US,
-                                "%.2f KB",
-                                file.length() / 1024.0
-                        ))
-                        .append("\n");
+            if (!"ok".equalsIgnoreCase(integrity)) {
+                return "SQLite integrity: " + integrity;
+            }
 
-                try {
+            // Check database version.
+
+            cursor = database.rawQuery(
+                    "PRAGMA user_version",
+                    null
+            );
+
+            if (!cursor.moveToFirst()) {
+                return "Database version unavailable.";
+            }
+
+            int version = cursor.getInt(0);
+
+            cursor.close();
+            cursor = null;
+
+            if (version != REQUIRED_DB_VERSION) {
+
+                return "Wrong database version. Required: " +
+                        REQUIRED_DB_VERSION +
+                        ", Found: " + version;
+            }
+
+            // Check required tables.
+
+            for (String table : REQUIRED_TABLES) {
+
+                cursor = database.rawQuery(
+                        "SELECT name FROM sqlite_master " +
+                        "WHERE type='table' AND name=?",
+                        new String[]{table}
+                );
+
+                boolean exists = cursor.moveToFirst();
+
+                cursor.close();
+                cursor = null;
+
+                if (!exists) {
+
+                    return "Required table missing: " + table;
+                }
+            }
+
+            return "ok";
+
+        } catch (Exception e) {
+
+            return "Verification error: " + getError(e);
+
+        } finally {
+
+            if (cursor != null) {
+                cursor.close();
+            }
+
+            if (database != null) {
+                database.close();
+            }
+        }
+    }
+
+    // -------------------------------------------------
+    // VERIFY ALL LOCAL BACKUPS
+    // -------------------------------------------------
+
+    private void verifyAllBackups() {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        statusText.setText(
+                "Verifying all local backups..."
+        );
+
+        new Thread(() -> {
+
+            try {
+
+                File[] files = getBackupFiles();
+
+                StringBuilder report =
+                        new StringBuilder();
+
+                int valid = 0;
+                int invalid = 0;
+
+                report.append(
+                        "BACKUP VERIFICATION REPORT\n\n"
+                );
+
+                report.append("Total files: ")
+                        .append(files.length)
+                        .append("\n\n");
+
+                SimpleDateFormat dateFormat =
+                        new SimpleDateFormat(
+                                "dd-MM-yyyy HH:mm:ss",
+                                Locale.US
+                        );
+
+                for (File file : files) {
+
+                    report.append("FILE: ")
+                            .append(file.getName())
+                            .append("\n");
+
+                    report.append("DATE: ")
+                            .append(dateFormat.format(
+                                    new Date(file.lastModified())
+                            ))
+                            .append("\n");
+
+                    report.append("SIZE: ")
+                            .append(formatSize(file.length()))
+                            .append("\n");
 
                     String result =
                             checkDatabase(file);
@@ -920,51 +710,55 @@ public class DatabaseBackupActivity extends Activity {
 
                         report.append("STATUS: INVALID\n");
 
-                        report.append("Reason: ")
+                        report.append("REASON: ")
                                 .append(result)
                                 .append("\n");
                     }
 
-                } catch (Exception e) {
-
-                    invalid++;
-
-                    report.append("STATUS: ERROR\n");
-
-                    report.append(e.getMessage())
-                            .append("\n");
+                    report.append(
+                            "--------------------------------\n"
+                    );
                 }
 
-                report.append(
-                        "----------------------------\n"
-                );
+                report.append("\nSUMMARY\n");
+
+                report.append("Valid: ")
+                        .append(valid)
+                        .append("\n");
+
+                report.append("Invalid: ")
+                        .append(invalid)
+                        .append("\n");
+
+                String finalReport = report.toString();
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(finalReport);
+                });
+
+            } catch (Exception e) {
+
+                String error = getError(e);
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(
+                            "VERIFICATION FAILED\n\n" + error
+                    );
+                });
             }
 
-            report.append("\nSUMMARY\n");
-
-            report.append("Valid: ")
-                    .append(valid)
-                    .append("\n");
-
-            report.append("Invalid: ")
-                    .append(invalid)
-                    .append("\n");
-
-            statusText.setText(report.toString());
-
-        } catch (Exception e) {
-
-            statusText.setText(
-                    "VERIFICATION ERROR\n\n" +
-                    e.getMessage()
-            );
-
-        } finally {
-            setButtons(true);
-        }
+        }).start();
     }
 
+    // -------------------------------------------------
     // LOCAL BACKUP HISTORY
+    // -------------------------------------------------
 
     private void showBackupList() {
 
@@ -998,11 +792,7 @@ public class DatabaseBackupActivity extends Activity {
                     .append("\n");
 
             report.append("SIZE: ")
-                    .append(String.format(
-                            Locale.US,
-                            "%.2f KB",
-                            file.length() / 1024.0
-                    ))
+                    .append(formatSize(file.length()))
                     .append("\n\n");
         }
 
@@ -1011,14 +801,21 @@ public class DatabaseBackupActivity extends Activity {
 
     private File[] getBackupFiles() {
 
-        if (!backupFolder.exists()) {
+        if (backupFolder == null ||
+                !backupFolder.exists()) {
+
             return new File[0];
         }
 
         File[] files = backupFolder.listFiles(
-                (dir, name) ->
-                        name.toLowerCase(Locale.US)
-                                .endsWith(".db")
+                (dir, name) -> {
+
+                    String lower =
+                            name.toLowerCase(Locale.US);
+
+                    return lower.endsWith(".db") &&
+                            !lower.endsWith(".tmp.db");
+                }
         );
 
         if (files == null) {
@@ -1027,98 +824,614 @@ public class DatabaseBackupActivity extends Activity {
 
         Arrays.sort(
                 files,
-                new Comparator<File>() {
-
-                    @Override
-                    public int compare(File a, File b) {
-
-                        return Long.compare(
-                                b.lastModified(),
-                                a.lastModified()
-                        );
-                    }
-                }
+                (a, b) -> Long.compare(
+                        b.lastModified(),
+                        a.lastModified()
+                )
         );
 
         return files;
     }
 
-    private String checkDatabase(File file) {
+    private String formatSize(long bytes) {
 
-        SQLiteDatabase database = null;
-        Cursor cursor = null;
+        return String.format(
+                Locale.US,
+                "%.2f KB",
+                bytes / 1024.0
+        );
+    }
+
+    // -------------------------------------------------
+    // GOOGLE DRIVE BACKUP LIST
+    // -------------------------------------------------
+
+    private void loadGoogleDriveBackups() {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        statusText.setText(
+                "Requesting Google Drive authorization..."
+        );
+
+        driveAuthManager.requestDriveAccess(
+                new GoogleDriveAuthManager.AuthCallback() {
+
+                    @Override
+                    public void onSuccess(String accessToken) {
+
+                        statusText.setText(
+                                "Loading Google Drive backups..."
+                        );
+
+                        new Thread(() -> {
+
+                            try {
+
+                                List<DriveBackupInfo> backups =
+                                        DriveBackupListManager.getBackups(
+                                                accessToken
+                                        );
+
+                                runOnUiThread(() -> {
+
+                                    endOperation();
+
+                                    showGoogleDriveBackupDialog(
+                                            backups,
+                                            accessToken
+                                    );
+                                });
+
+                            } catch (Exception e) {
+
+                                String error = getError(e);
+
+                                runOnUiThread(() -> {
+
+                                    endOperation();
+
+                                    showStatus(
+                                            "GOOGLE DRIVE LIST FAILED\n\n" +
+                                            error
+                                    );
+                                });
+                            }
+
+                        }).start();
+                    }
+
+                    @Override
+                    public void onFailure(String error) {
+
+                        endOperation();
+
+                        showStatus(
+                                "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
+                                error
+                        );
+                    }
+                }
+        );
+    }
+
+    private void showGoogleDriveBackupDialog(
+            List<DriveBackupInfo> backups,
+            String accessToken
+    ) {
+
+        if (backups == null || backups.isEmpty()) {
+
+            showStatus(
+                    "NO GOOGLE DRIVE BACKUPS FOUND."
+            );
+
+            showToast(
+                    "No STAR POS backups found."
+            );
+
+            return;
+        }
+
+        String[] names = new String[backups.size()];
+
+        for (int i = 0; i < backups.size(); i++) {
+
+            DriveBackupInfo backup = backups.get(i);
+
+            names[i] =
+                    backup.getFileName() +
+                    "\nModified: " +
+                    backup.getModifiedTime();
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("GOOGLE DRIVE BACKUPS")
+                .setItems(names, (dialog, which) -> {
+
+                    DriveBackupInfo selected =
+                            backups.get(which);
+
+                    downloadSelectedBackup(
+                            selected,
+                            accessToken
+                    );
+                })
+                .setNegativeButton("CANCEL", null)
+                .show();
+    }
+
+    // -------------------------------------------------
+    // DOWNLOAD AND VERIFY
+    // -------------------------------------------------
+
+    private void downloadSelectedBackup(
+            DriveBackupInfo selected,
+            String accessToken
+    ) {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        statusText.setText(
+                "Downloading backup...\n\n" +
+                selected.getFileName()
+        );
+
+        new Thread(() -> {
+
+            try {
+
+                File downloadedFile =
+                        DriveBackupRestorer.downloadAndVerify(
+                                getApplicationContext(),
+                                selected.getFileId(),
+                                accessToken
+                        );
+
+                // Additional local validation.
+
+                verifyDatabaseOrThrow(downloadedFile);
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    statusText.setText(
+                            "GOOGLE DRIVE BACKUP VERIFIED!\n\n" +
+                            "File: " + selected.getFileName() +
+                            "\n\nSQLite Integrity: OK\n" +
+                            "Database Version: 5\n" +
+                            "Required Tables: VERIFIED\n\n" +
+                            "Current database is unchanged."
+                    );
+
+                    new AlertDialog.Builder(
+                            DatabaseBackupActivity.this
+                    )
+                            .setTitle("BACKUP VERIFIED")
+                            .setMessage(
+                                    "Backup verification successful.\n\n" +
+                                    "RESTORE: Prepare a safety backup " +
+                                    "and then restore this database.\n\n" +
+                                    "DOWNLOAD ONLY: Keep the current " +
+                                    "database unchanged."
+                            )
+                            .setPositiveButton(
+                                    "RESTORE THIS BACKUP",
+                                    (dialog, which) ->
+                                            confirmRestore(downloadedFile)
+                            )
+                            .setNegativeButton(
+                                    "DOWNLOAD ONLY",
+                                    (dialog, which) -> {
+
+                                        showStatus(
+                                                "BACKUP DOWNLOADED AND VERIFIED!\n\n" +
+                                                downloadedFile.getAbsolutePath() +
+                                                "\n\nCurrent database is unchanged."
+                                        );
+
+                                        showToast(
+                                                "Download completed. No restore performed."
+                                        );
+                                    }
+                            )
+                            .show();
+                });
+
+            } catch (Exception e) {
+
+                String error = getError(e);
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(
+                            "DOWNLOAD OR VERIFICATION FAILED\n\n" +
+                            error
+                    );
+                });
+            }
+
+        }).start();
+    }
+
+    // -------------------------------------------------
+    // RESTORE CONFIRMATION
+    // -------------------------------------------------
+
+    private void confirmRestore(File downloadedFile) {
+
+        new AlertDialog.Builder(this)
+                .setTitle("WARNING: DATABASE RESTORE")
+                .setMessage(
+                        "آپ STAR POS کا موجودہ ڈیٹا تبدیل کرنے والے ہیں۔\n\n" +
+                        "Restore سے پہلے موجودہ ڈیٹا کا Safety Backup بنایا جائے گا۔\n\n" +
+                        "کیا آپ واقعی Restore کرنا چاہتے ہیں؟"
+                )
+                .setPositiveButton(
+                        "YES, PREPARE RESTORE",
+                        (dialog, which) ->
+                                prepareRestore(downloadedFile)
+                )
+                .setNegativeButton(
+                        "CANCEL",
+                        null
+                )
+                .show();
+    }
+
+    private void prepareRestore(File downloadedFile) {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        statusText.setText(
+                "Preparing safe database restore...\n\n" +
+                "Creating safety backup. Please wait."
+        );
+
+        new Thread(() -> {
+
+            try {
+
+                // Verify again immediately before preparation.
+
+                verifyDatabaseOrThrow(downloadedFile);
+
+                DatabaseRestoreManager restoreManager =
+                        new DatabaseRestoreManager(
+                                getApplicationContext()
+                        );
+
+                File safetyBackup =
+                        restoreManager.prepareRestore(
+                                downloadedFile
+                        );
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    statusText.setText(
+                            "RESTORE PREPARED SUCCESSFULLY!\n\n" +
+                            "Safety Backup:\n" +
+                            safetyBackup.getAbsolutePath() +
+                            "\n\nCurrent database has not been replaced yet."
+                    );
+
+                    new AlertDialog.Builder(
+                            DatabaseBackupActivity.this
+                    )
+                            .setTitle("RESTORE READY")
+                            .setMessage(
+                                    "Safety Backup successfully created.\n\n" +
+                                    "STAR POS must now close completely.\n\n" +
+                                    "Press CLOSE APP, then manually open " +
+                                    "STAR POS again.\n\n" +
+                                    "The pending restore will run at startup."
+                            )
+                            .setCancelable(false)
+                            .setPositiveButton(
+                                    "CLOSE APP",
+                                    (dialog, which) -> closeApplicationForRestore()
+                            )
+                            .show();
+                });
+
+            } catch (Exception e) {
+
+                String error = getError(e);
+
+                runOnUiThread(() -> {
+
+                    endOperation();
+
+                    showStatus(
+                            "RESTORE PREPARATION FAILED!\n\n" +
+                            "Current database has not been intentionally replaced.\n\n" +
+                            error
+                    );
+                });
+            }
+
+        }).start();
+    }
+
+    private void closeApplicationForRestore() {
 
         try {
 
-            database = SQLiteDatabase.openDatabase(
-                    file.getAbsolutePath(),
-                    null,
-                    SQLiteDatabase.OPEN_READONLY
+            if (helper != null) {
+                helper.close();
+                helper = null;
+            }
+
+        } catch (Exception ignored) {
+        }
+
+        finishAffinity();
+
+        android.os.Process.killProcess(
+                android.os.Process.myPid()
+        );
+    }
+
+    // -------------------------------------------------
+    // GOOGLE DRIVE UPLOAD
+    // -------------------------------------------------
+
+    private void syncToGoogleDrive() {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        File[] files = getBackupFiles();
+
+        if (files.length == 0) {
+
+            endOperation();
+
+            showStatus(
+                    "No local backup files found."
             );
 
-            cursor = database.rawQuery(
-                    "PRAGMA integrity_check",
-                    null
+            return;
+        }
+
+        statusText.setText(
+                "Requesting Google Drive permission..."
+        );
+
+        driveAuthManager.requestDriveAccess(
+                new GoogleDriveAuthManager.AuthCallback() {
+
+                    @Override
+                    public void onSuccess(String accessToken) {
+
+                        statusText.setText(
+                                "Google permission received.\n\n" +
+                                "Preparing backup uploads..."
+                        );
+
+                        new Thread(() ->
+                                uploadPendingBackups(
+                                        files,
+                                        accessToken
+                                )
+                        ).start();
+                    }
+
+                    @Override
+                    public void onFailure(String error) {
+
+                        endOperation();
+
+                        showStatus(
+                                "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
+                                error
+                        );
+                    }
+                }
+        );
+    }
+
+    private void uploadPendingBackups(
+            File[] files,
+            String accessToken
+    ) {
+
+        SharedPreferences prefs =
+                getSharedPreferences(
+                        PREFS,
+                        MODE_PRIVATE
+                );
+
+        int uploaded = 0;
+        int alreadyUploaded = 0;
+        int failed = 0;
+
+        List<String> errors =
+                new ArrayList<>();
+
+        for (File file : files) {
+
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+
+            if (!file.exists() || file.length() <= 0) {
+                failed++;
+                errors.add(
+                        file.getName() + ": Missing or empty file."
+                );
+                continue;
+            }
+
+            String preferenceKey =
+                    UPLOADED_PREFIX + file.getName();
+
+            String existingId =
+                    prefs.getString(
+                            preferenceKey,
+                            null
+                    );
+
+            if (existingId != null &&
+                    !existingId.trim().isEmpty()) {
+
+                alreadyUploaded++;
+                continue;
+            }
+
+            try {
+
+                // Never upload an invalid local database.
+
+                verifyDatabaseOrThrow(file);
+
+                String response =
+                        DriveBackupUploader.uploadBackup(
+                                file,
+                                accessToken
+                        );
+
+                JSONObject json =
+                        new JSONObject(response);
+
+                String driveFileId =
+                        json.optString("id", "");
+
+                if (driveFileId.trim().isEmpty()) {
+
+                    throw new IOException(
+                            "Google Drive did not return a file ID."
+                    );
+                }
+
+                // Save upload record only after successful upload.
+
+                boolean saved =
+                        prefs.edit()
+                                .putString(
+                                        preferenceKey,
+                                        driveFileId
+                                )
+                                .commit();
+
+                if (!saved) {
+
+                    throw new IOException(
+                            "Upload record could not be saved."
+                    );
+                }
+
+                uploaded++;
+
+            } catch (Exception e) {
+
+                failed++;
+
+                errors.add(
+                        file.getName() + ": " + getError(e)
+                );
+
+                // Continue with the remaining backups.
+            }
+        }
+
+        final int finalUploaded = uploaded;
+        final int finalAlreadyUploaded = alreadyUploaded;
+        final int finalFailed = failed;
+
+        final StringBuilder errorReport =
+                new StringBuilder();
+
+        for (String error : errors) {
+
+            errorReport.append("\n")
+                    .append(error)
+                    .append("\n");
+        }
+
+        runOnUiThread(() -> {
+
+            endOperation();
+
+            StringBuilder report =
+                    new StringBuilder();
+
+            report.append(
+                    "GOOGLE DRIVE SYNC REPORT\n\n"
             );
 
-            if (cursor.moveToFirst()) {
-                return cursor.getString(0);
+            report.append("New uploads: ")
+                    .append(finalUploaded)
+                    .append("\n");
+
+            report.append("Already uploaded: ")
+                    .append(finalAlreadyUploaded)
+                    .append("\n");
+
+            report.append("Failed: ")
+                    .append(finalFailed)
+                    .append("\n\n");
+
+            report.append(
+                    "Local backups were NOT deleted."
+            );
+
+            if (finalFailed > 0) {
+
+                report.append(
+                        "\n\nERROR DETAILS:\n"
+                );
+
+                report.append(errorReport);
+
+                report.append(
+                        "\nYou can retry the failed backups later."
+                );
+
+            } else {
+
+                report.append(
+                        "\n\nSYNC COMPLETED SUCCESSFULLY!"
+                );
             }
 
-            return "No result";
+            showStatus(report.toString());
 
-        } finally {
-
-            if (cursor != null) {
-                cursor.close();
-            }
-
-            if (database != null) {
-                database.close();
-            }
-        }
+            showToast(
+                    finalFailed == 0
+                            ? "Drive sync completed."
+                            : "Some uploads failed. Check report."
+            );
+        });
     }
 
-    private void copyDatabase(
-            File source,
-            File destination
-    ) throws IOException {
-
-        try (
-                FileInputStream input =
-                        new FileInputStream(source);
-
-                FileOutputStream output =
-                        new FileOutputStream(destination)
-        ) {
-
-            byte[] buffer = new byte[8192];
-
-            int length;
-
-            while ((length = input.read(buffer)) > 0) {
-                output.write(buffer, 0, length);
-            }
-
-            output.flush();
-            output.getFD().sync();
-        }
-    }
-
-    private void setButtons(boolean enabled) {
-
-        backupButton.setEnabled(enabled);
-        verifyButton.setEnabled(enabled);
-        connectDriveButton.setEnabled(enabled);
-        syncDriveButton.setEnabled(enabled);
-        viewDriveBackupsButton.setEnabled(enabled);
-    }
+    // -------------------------------------------------
+    // ACTIVITY LIFECYCLE
+    // -------------------------------------------------
 
     @Override
     protected void onDestroy() {
 
         if (helper != null) {
-            helper.close();
+
+            try {
+                helper.close();
+            } catch (Exception ignored) {
+            }
+
+            helper = null;
         }
 
         super.onDestroy();
