@@ -19,25 +19,28 @@ public class StarPosApplication extends Application {
 
             if (restoreManager.hasPendingRestore()) {
 
-                Log.i(
-                        TAG,
-                        "Pending restore detected. "
-                                + "Waiting for restore safety checks."
-                );
+                Log.i(TAG, "Pending restore detected.");
+
+                boolean restored =
+                        restoreManager.applyPendingRestore();
+
+                if (restored) {
+                    Log.i(
+                            TAG,
+                            "DATABASE RESTORE COMPLETED SUCCESSFULLY."
+                    );
+                }
 
             } else {
 
-                Log.i(
-                        TAG,
-                        "No pending restore found."
-                );
+                Log.i(TAG, "No pending restore found.");
             }
 
         } catch (Exception e) {
 
             Log.e(
                     TAG,
-                    "Restore startup check failed.",
+                    "DATABASE RESTORE FAILED.",
                     e
             );
         }
