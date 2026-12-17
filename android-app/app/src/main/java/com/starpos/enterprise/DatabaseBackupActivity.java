@@ -15,6 +15,8 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -28,9 +30,11 @@ import java.util.Locale;
 public class DatabaseBackupActivity extends Activity {
 
     private TextView statusText;
+
     private Button backupButton;
     private Button verifyButton;
     private Button connectDriveButton;
+    private Button syncDriveButton;
 
     private ProductDatabaseHelper helper;
     private File backupFolder;
@@ -48,11 +52,15 @@ public class DatabaseBackupActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         helper = new ProductDatabaseHelper(this);
-        driveAuthManager = new GoogleDriveAuthManager(this);
+
+        driveAuthManager =
+                new GoogleDriveAuthManager(this);
 
         backupFolder = new File(
-            getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
-            "STAR_POS_BACKUPS"
+                getExternalFilesDir(
+                        Environment.DIRECTORY_DOCUMENTS
+                ),
+                "STAR_POS_BACKUPS"
         );
 
         LinearLayout root = new LinearLayout(this);
@@ -79,6 +87,10 @@ public class DatabaseBackupActivity extends Activity {
         connectDriveButton.setText("CONNECT GOOGLE DRIVE");
         root.addView(connectDriveButton);
 
+        syncDriveButton = new Button(this);
+        syncDriveButton.setText("SYNC TO GOOGLE DRIVE");
+        root.addView(syncDriveButton);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
 
@@ -90,22 +102,31 @@ public class DatabaseBackupActivity extends Activity {
         scrollView.addView(statusText);
 
         LinearLayout.LayoutParams scrollParams =
-            new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1
-            );
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        0,
+                        1
+                );
 
         scrollParams.topMargin = 12;
         root.addView(scrollView, scrollParams);
 
         setContentView(root);
 
-        backupButton.setOnClickListener(v -> createBackup());
-        verifyButton.setOnClickListener(v -> verifyAllBackups());
+        backupButton.setOnClickListener(
+                v -> createBackup()
+        );
+
+        verifyButton.setOnClickListener(
+                v -> verifyAllBackups()
+        );
 
         connectDriveButton.setOnClickListener(
                 v -> connectGoogleDrive()
+        );
+
+        syncDriveButton.setOnClickListener(
+                v -> syncToGoogleDrive()
         );
 
         updateDriveButton();
@@ -115,7 +136,10 @@ public class DatabaseBackupActivity extends Activity {
     private void connectGoogleDrive() {
 
         connectDriveButton.setEnabled(false);
-        statusText.setText("Connecting to Google Drive...");
+
+        statusText.setText(
+                "Connecting to Google Drive..."
+        );
 
         driveAuthManager.requestDriveAccess(
                 new GoogleDriveAuthManager.AuthCallback() {
@@ -136,16 +160,13 @@ public class DatabaseBackupActivity extends Activity {
                         updateDriveButton();
 
                         statusText.setText(
-                                "GOOGLE DRIVE CONNECTED!\n\n" +
-                                "Your Google Drive permission " +
-                                "has been granted.\n\n" +
-                                "Automatic upload setup is " +
-                                "the next step."
+                                "GOOGLE DRIVE PERMISSION GRANTED!\n\n" +
+                                "You can now use SYNC TO GOOGLE DRIVE."
                         );
 
                         Toast.makeText(
                                 DatabaseBackupActivity.this,
-                                "Google Drive connected!",
+                                "Google Drive permission granted!",
                                 Toast.LENGTH_LONG
                         ).show();
                     }
@@ -167,14 +188,17 @@ public class DatabaseBackupActivity extends Activity {
     private void updateDriveButton() {
 
         SharedPreferences prefs =
-                getSharedPreferences(PREFS, MODE_PRIVATE);
+                getSharedPreferences(
+                        PREFS,
+                        MODE_PRIVATE
+                );
 
         boolean connected =
                 prefs.getBoolean(KEY_CONNECTED, false);
 
         connectDriveButton.setText(
                 connected
-                        ? "GOOGLE DRIVE CONNECTED"
+                        ? "GOOGLE DRIVE PERMISSION GRANTED"
                         : "CONNECT GOOGLE DRIVE"
         );
 
@@ -201,70 +225,273 @@ public class DatabaseBackupActivity extends Activity {
         );
     }
 
+    private void syncToGoogleDrive() {
+
+        File[] files = getBackupFiles();
+
+        if (files.length == 0) {
+            statusText.setText(
+                    "No local backup files found."
+            );
+            return;
+        }
+
+        setButtons(false);
+
+        statusText.setText(
+                "Requesting Google Drive permission..."
+        );
+
+        driveAuthManager.requestDriveAccess(
+                new GoogleDriveAuthManager.AuthCallback() {
+
+                    @Override
+                    public void onSuccess(String accessToken) {
+
+                        statusText.setText(
+                                "Google permission received.\n\n" +
+                                "Preparing backup upload..."
+                        );
+
+                        new Thread(() ->
+                                uploadPendingBackups(
+                                        files,
+                                        accessToken
+                                )
+                        ).start();
+                    }
+
+                    @Override
+                    public void onFailure(String error) {
+
+                        runOnUiThread(() -> {
+
+                            setButtons(true);
+
+                            statusText.setText(
+                                    "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
+                                    error
+                            );
+                        });
+                    }
+                }
+        );
+    }
+
+    private void uploadPendingBackups(
+            File[] files,
+            String accessToken
+    ) {
+
+        SharedPreferences prefs =
+                getSharedPreferences(
+                        PREFS,
+                        MODE_PRIVATE
+                );
+
+        int uploaded = 0;
+        int alreadyUploaded = 0;
+
+        String failure = null;
+
+        for (File file : files) {
+
+            if (isFinishing()) {
+                return;
+            }
+
+            String preferenceKey =
+                    "uploaded_" + file.getName();
+
+            String existingId =
+                    prefs.getString(preferenceKey, null);
+
+            if (existingId != null &&
+                    !existingId.trim().isEmpty()) {
+
+                alreadyUploaded++;
+                continue;
+            }
+
+            try {
+
+                String response =
+                        DriveBackupUploader.uploadBackup(
+                                file,
+                                accessToken
+                        );
+
+                JSONObject json =
+                        new JSONObject(response);
+
+                String driveFileId =
+                        json.getString("id");
+
+                if (driveFileId == null ||
+                        driveFileId.trim().isEmpty()) {
+
+                    throw new IOException(
+                            "Google Drive file ID missing."
+                    );
+                }
+
+                boolean saved = prefs.edit()
+                        .putString(
+                                preferenceKey,
+                                driveFileId
+                        )
+                        .commit();
+
+                if (!saved) {
+                    throw new IOException(
+                            "Upload record could not be saved."
+                    );
+                }
+
+                uploaded++;
+
+            } catch (Exception e) {
+
+                failure = e.getMessage();
+
+                if (failure == null) {
+                    failure = "Unknown upload error.";
+                }
+
+                break;
+            }
+        }
+
+        final int finalUploaded = uploaded;
+        final int finalAlreadyUploaded = alreadyUploaded;
+        final String finalFailure = failure;
+
+        runOnUiThread(() -> {
+
+            setButtons(true);
+
+            StringBuilder report =
+                    new StringBuilder();
+
+            report.append("GOOGLE DRIVE SYNC REPORT\n\n");
+
+            report.append("New uploads: ")
+                    .append(finalUploaded)
+                    .append("\n");
+
+            report.append("Already uploaded: ")
+                    .append(finalAlreadyUploaded)
+                    .append("\n");
+
+            report.append("\nLocal backup files were kept safely.");
+
+            if (finalFailure != null) {
+
+                report.append("\n\nUPLOAD FAILED:\n")
+                        .append(finalFailure);
+
+            } else {
+
+                report.append("\n\nSYNC COMPLETED!");
+            }
+
+            statusText.setText(report.toString());
+
+            Toast.makeText(
+                    DatabaseBackupActivity.this,
+                    finalFailure == null
+                            ? "Drive sync completed!"
+                            : "Drive sync stopped. Check report.",
+                    Toast.LENGTH_LONG
+            ).show();
+        });
+    }
+
     private void createBackup() {
 
         setButtons(false);
+
         statusText.setText("Creating backup...");
 
         try {
 
-            SQLiteDatabase db = helper.getWritableDatabase();
+            SQLiteDatabase db =
+                    helper.getWritableDatabase();
 
             Cursor checkpoint = db.rawQuery(
-                "PRAGMA wal_checkpoint(FULL)", null
+                    "PRAGMA wal_checkpoint(FULL)",
+                    null
             );
 
             try {
+
                 if (checkpoint.moveToFirst() &&
-                    checkpoint.getInt(0) != 0) {
-                    throw new IOException("Database is busy.");
+                        checkpoint.getInt(0) != 0) {
+
+                    throw new IOException(
+                            "Database is busy."
+                    );
                 }
+
             } finally {
                 checkpoint.close();
             }
 
-            File databaseFile = getDatabasePath("star_pos.db");
+            File databaseFile =
+                    getDatabasePath("star_pos.db");
 
             if (!databaseFile.exists()) {
-                throw new IOException("Database not found.");
+                throw new IOException(
+                        "Database not found."
+                );
             }
 
             if (!backupFolder.exists() &&
-                !backupFolder.mkdirs()) {
-                throw new IOException("Cannot create backup folder.");
+                    !backupFolder.mkdirs()) {
+
+                throw new IOException(
+                        "Cannot create backup folder."
+                );
             }
 
-            String timestamp = new SimpleDateFormat(
-                "yyyyMMdd_HHmmss",
-                Locale.US
-            ).format(new Date());
+            String timestamp =
+                    new SimpleDateFormat(
+                            "yyyyMMdd_HHmmss_SSS",
+                            Locale.US
+                    ).format(new Date());
 
             File backupFile = new File(
-                backupFolder,
-                "STAR_POS_" + timestamp + ".db"
+                    backupFolder,
+                    "STAR_POS_" + timestamp + ".db"
             );
 
-            copyDatabase(databaseFile, backupFile);
+            copyDatabase(
+                    databaseFile,
+                    backupFile
+            );
 
-            String result = checkDatabase(backupFile);
+            String result =
+                    checkDatabase(backupFile);
 
             if (!"ok".equalsIgnoreCase(result)) {
+
                 backupFile.delete();
+
                 throw new IOException(
                         "Backup verification failed: " + result
                 );
             }
 
             statusText.setText(
-                "BACKUP CREATED SUCCESSFULLY!\n" +
-                "Verification: VALID\n\n" +
-                "File: " + backupFile.getName()
+                    "BACKUP CREATED SUCCESSFULLY!\n" +
+                    "Verification: VALID\n\n" +
+                    "File: " + backupFile.getName()
             );
 
             Toast.makeText(
-                this,
-                "Backup created successfully!",
-                Toast.LENGTH_LONG
+                    this,
+                    "Backup created successfully!",
+                    Toast.LENGTH_LONG
             ).show();
 
             showBackupList();
@@ -272,7 +499,8 @@ public class DatabaseBackupActivity extends Activity {
         } catch (Exception e) {
 
             statusText.setText(
-                "BACKUP FAILED!\n\n" + e.getMessage()
+                    "BACKUP FAILED!\n\n" +
+                    e.getMessage()
             );
 
         } finally {
@@ -283,6 +511,7 @@ public class DatabaseBackupActivity extends Activity {
     private void verifyAllBackups() {
 
         setButtons(false);
+
         statusText.setText("Checking backups...");
 
         try {
@@ -290,80 +519,108 @@ public class DatabaseBackupActivity extends Activity {
             File[] files = getBackupFiles();
 
             if (files.length == 0) {
-                statusText.setText("No backup files found.");
+
+                statusText.setText(
+                        "No backup files found."
+                );
+
                 return;
             }
 
-            StringBuilder report = new StringBuilder();
+            StringBuilder report =
+                    new StringBuilder();
 
             int valid = 0;
             int invalid = 0;
 
-            report.append("BACKUP VERIFICATION REPORT\n\n");
+            report.append(
+                    "BACKUP VERIFICATION REPORT\n\n"
+            );
+
             report.append("Total files: ")
-                .append(files.length)
-                .append("\n\n");
+                    .append(files.length)
+                    .append("\n\n");
 
             SimpleDateFormat dateFormat =
-                new SimpleDateFormat(
-                        "dd-MM-yyyy HH:mm:ss",
-                        Locale.US
-                );
+                    new SimpleDateFormat(
+                            "dd-MM-yyyy HH:mm:ss",
+                            Locale.US
+                    );
 
             for (File file : files) {
 
                 report.append("FILE: ")
-                    .append(file.getName())
-                    .append("\n");
+                        .append(file.getName())
+                        .append("\n");
 
                 report.append("DATE: ")
-                    .append(dateFormat.format(
-                        new Date(file.lastModified())
-                    ))
-                    .append("\n");
+                        .append(dateFormat.format(
+                                new Date(file.lastModified())
+                        ))
+                        .append("\n");
 
                 report.append("SIZE: ")
-                    .append(String.format(
-                        Locale.US,
-                        "%.2f KB",
-                        file.length() / 1024.0
-                    ))
-                    .append("\n");
+                        .append(String.format(
+                                Locale.US,
+                                "%.2f KB",
+                                file.length() / 1024.0
+                        ))
+                        .append("\n");
 
                 try {
 
-                    String result = checkDatabase(file);
+                    String result =
+                            checkDatabase(file);
 
                     if ("ok".equalsIgnoreCase(result)) {
+
                         valid++;
+
                         report.append("STATUS: VALID\n");
+
                     } else {
+
                         invalid++;
+
                         report.append("STATUS: INVALID\n");
+
                         report.append("Reason: ")
-                            .append(result)
-                            .append("\n");
+                                .append(result)
+                                .append("\n");
                     }
 
                 } catch (Exception e) {
+
                     invalid++;
+
                     report.append("STATUS: ERROR\n");
-                    report.append(e.getMessage()).append("\n");
+
+                    report.append(e.getMessage())
+                            .append("\n");
                 }
 
-                report.append("----------------------------\n");
+                report.append(
+                        "----------------------------\n"
+                );
             }
 
             report.append("\nSUMMARY\n");
-            report.append("Valid: ").append(valid).append("\n");
-            report.append("Invalid: ").append(invalid).append("\n");
+
+            report.append("Valid: ")
+                    .append(valid)
+                    .append("\n");
+
+            report.append("Invalid: ")
+                    .append(invalid)
+                    .append("\n");
 
             statusText.setText(report.toString());
 
         } catch (Exception e) {
 
             statusText.setText(
-                "VERIFICATION ERROR\n\n" + e.getMessage()
+                    "VERIFICATION ERROR\n\n" +
+                    e.getMessage()
             );
 
         } finally {
@@ -375,38 +632,40 @@ public class DatabaseBackupActivity extends Activity {
 
         File[] files = getBackupFiles();
 
-        StringBuilder report = new StringBuilder();
+        StringBuilder report =
+                new StringBuilder();
 
         report.append("BACKUP HISTORY\n\n");
+
         report.append("Total backups: ")
-            .append(files.length)
-            .append("\n\n");
+                .append(files.length)
+                .append("\n\n");
 
         SimpleDateFormat dateFormat =
-            new SimpleDateFormat(
-                    "dd-MM-yyyy HH:mm:ss",
-                    Locale.US
-            );
+                new SimpleDateFormat(
+                        "dd-MM-yyyy HH:mm:ss",
+                        Locale.US
+                );
 
         for (File file : files) {
 
             report.append("FILE: ")
-                .append(file.getName())
-                .append("\n");
+                    .append(file.getName())
+                    .append("\n");
 
             report.append("DATE: ")
-                .append(dateFormat.format(
-                    new Date(file.lastModified())
-                ))
-                .append("\n");
+                    .append(dateFormat.format(
+                            new Date(file.lastModified())
+                    ))
+                    .append("\n");
 
             report.append("SIZE: ")
-                .append(String.format(
-                    Locale.US,
-                    "%.2f KB",
-                    file.length() / 1024.0
-                ))
-                .append("\n\n");
+                    .append(String.format(
+                            Locale.US,
+                            "%.2f KB",
+                            file.length() / 1024.0
+                    ))
+                    .append("\n\n");
         }
 
         statusText.setText(report.toString());
@@ -419,23 +678,29 @@ public class DatabaseBackupActivity extends Activity {
         }
 
         File[] files = backupFolder.listFiles(
-            (dir, name) ->
-                name.toLowerCase(Locale.US).endsWith(".db")
+                (dir, name) ->
+                        name.toLowerCase(Locale.US)
+                                .endsWith(".db")
         );
 
         if (files == null) {
             return new File[0];
         }
 
-        Arrays.sort(files, new Comparator<File>() {
-            @Override
-            public int compare(File a, File b) {
-                return Long.compare(
-                    b.lastModified(),
-                    a.lastModified()
-                );
-            }
-        });
+        Arrays.sort(
+                files,
+                new Comparator<File>() {
+
+                    @Override
+                    public int compare(File a, File b) {
+
+                        return Long.compare(
+                                b.lastModified(),
+                                a.lastModified()
+                        );
+                    }
+                }
+        );
 
         return files;
     }
@@ -448,13 +713,14 @@ public class DatabaseBackupActivity extends Activity {
         try {
 
             database = SQLiteDatabase.openDatabase(
-                file.getAbsolutePath(),
-                null,
-                SQLiteDatabase.OPEN_READONLY
+                    file.getAbsolutePath(),
+                    null,
+                    SQLiteDatabase.OPEN_READONLY
             );
 
             cursor = database.rawQuery(
-                "PRAGMA integrity_check", null
+                    "PRAGMA integrity_check",
+                    null
             );
 
             if (cursor.moveToFirst()) {
@@ -465,22 +731,31 @@ public class DatabaseBackupActivity extends Activity {
 
         } finally {
 
-            if (cursor != null) cursor.close();
-            if (database != null) database.close();
+            if (cursor != null) {
+                cursor.close();
+            }
+
+            if (database != null) {
+                database.close();
+            }
         }
     }
 
     private void copyDatabase(
-        File source,
-        File destination
+            File source,
+            File destination
     ) throws IOException {
 
         try (
-            FileInputStream input = new FileInputStream(source);
-            FileOutputStream output = new FileOutputStream(destination)
+                FileInputStream input =
+                        new FileInputStream(source);
+
+                FileOutputStream output =
+                        new FileOutputStream(destination)
         ) {
 
             byte[] buffer = new byte[8192];
+
             int length;
 
             while ((length = input.read(buffer)) > 0) {
@@ -493,7 +768,9 @@ public class DatabaseBackupActivity extends Activity {
     }
 
     private void setButtons(boolean enabled) {
+
         backupButton.setEnabled(enabled);
         verifyButton.setEnabled(enabled);
+        syncDriveButton.setEnabled(enabled);
     }
 }
