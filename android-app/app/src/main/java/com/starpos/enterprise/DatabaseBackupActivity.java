@@ -7,16 +7,19 @@ import android.os.Environment;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.Locale;
 
@@ -40,66 +43,71 @@ public class DatabaseBackupActivity extends Activity {
             "STAR_POS_BACKUPS"
         );
 
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(24, 30, 24, 24);
-        layout.setBackgroundColor(0xFFF2F5FA);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(20, 20, 20, 20);
+        root.setBackgroundColor(0xFFF2F5FA);
 
         TextView title = new TextView(this);
-        title.setText("STAR POS BACKUP");
-        title.setTextSize(25);
+        title.setText("STAR POS BACKUP MANAGER");
+        title.setTextSize(23);
         title.setGravity(Gravity.CENTER);
-        title.setPadding(0, 10, 0, 25);
-        layout.addView(title);
-
-        statusText = new TextView(this);
-        statusText.setText(
-            "Database Backup System\n\n" +
-            "Create and verify your business database backups."
-        );
-        statusText.setTextSize(16);
-        statusText.setPadding(10, 20, 10, 25);
-        layout.addView(statusText);
+        title.setPadding(0, 15, 0, 20);
+        root.addView(title);
 
         backupButton = new Button(this);
         backupButton.setText("CREATE BACKUP NOW");
-        layout.addView(backupButton);
+        root.addView(backupButton);
 
         verifyButton = new Button(this);
         verifyButton.setText("VERIFY ALL BACKUPS");
-        layout.addView(verifyButton);
+        root.addView(verifyButton);
+
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+
+        statusText = new TextView(this);
+        statusText.setTextSize(15);
+        statusText.setTextColor(0xFF172033);
+        statusText.setPadding(12, 20, 12, 30);
+
+        scrollView.addView(statusText);
+
+        LinearLayout.LayoutParams scrollParams =
+            new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1
+            );
+
+        scrollParams.topMargin = 12;
+        root.addView(scrollView, scrollParams);
+
+        setContentView(root);
 
         backupButton.setOnClickListener(v -> createBackup());
         verifyButton.setOnClickListener(v -> verifyAllBackups());
 
-        setContentView(layout);
+        showBackupList();
     }
 
     private void createBackup() {
 
-        backupButton.setEnabled(false);
-        verifyButton.setEnabled(false);
-
-        statusText.setText("Preparing database backup...");
+        setButtons(false);
+        statusText.setText("Creating backup...");
 
         try {
 
             SQLiteDatabase db = helper.getWritableDatabase();
 
             Cursor checkpoint = db.rawQuery(
-                "PRAGMA wal_checkpoint(FULL)",
-                null
+                "PRAGMA wal_checkpoint(FULL)", null
             );
 
             try {
-                if (checkpoint.moveToFirst()) {
-                    int busy = checkpoint.getInt(0);
-
-                    if (busy != 0) {
-                        throw new IOException(
-                            "Database checkpoint is busy. Try again."
-                        );
-                    }
+                if (checkpoint.moveToFirst() &&
+                    checkpoint.getInt(0) != 0) {
+                    throw new IOException("Database is busy.");
                 }
             } finally {
                 checkpoint.close();
@@ -108,14 +116,12 @@ public class DatabaseBackupActivity extends Activity {
             File databaseFile = getDatabasePath("star_pos.db");
 
             if (!databaseFile.exists()) {
-                throw new IOException("Database file not found.");
+                throw new IOException("Database not found.");
             }
 
             if (!backupFolder.exists() &&
                 !backupFolder.mkdirs()) {
-                throw new IOException(
-                    "Could not create backup folder."
-                );
+                throw new IOException("Cannot create backup folder.");
             }
 
             String timestamp = new SimpleDateFormat(
@@ -130,34 +136,26 @@ public class DatabaseBackupActivity extends Activity {
 
             copyDatabase(databaseFile, backupFile);
 
-            if (backupFile.length() == 0) {
-                backupFile.delete();
-                throw new IOException("Backup file is empty.");
-            }
-
             String result = checkDatabase(backupFile);
 
             if (!"ok".equalsIgnoreCase(result)) {
                 backupFile.delete();
-                throw new IOException(
-                    "Backup verification failed: " + result
-                );
+                throw new IOException("Backup verification failed: " + result);
             }
 
             statusText.setText(
-                "BACKUP SUCCESSFUL!\n\n" +
-                "Verification: PASSED\n\n" +
-                "File: " + backupFile.getName() +
-                "\n\nSize: " + backupFile.length() +
-                " bytes\n\nLocation:\n" +
-                backupFile.getAbsolutePath()
+                "BACKUP CREATED SUCCESSFULLY!\n" +
+                "Verification: VALID\n\n" +
+                "File: " + backupFile.getName()
             );
 
             Toast.makeText(
                 this,
-                "Backup created and verified!",
+                "Backup created successfully!",
                 Toast.LENGTH_LONG
             ).show();
+
+            showBackupList();
 
         } catch (Exception e) {
 
@@ -165,116 +163,161 @@ public class DatabaseBackupActivity extends Activity {
                 "BACKUP FAILED!\n\n" + e.getMessage()
             );
 
-            Toast.makeText(
-                this,
-                "Backup failed!",
-                Toast.LENGTH_LONG
-            ).show();
-
         } finally {
-            backupButton.setEnabled(true);
-            verifyButton.setEnabled(true);
+            setButtons(true);
         }
     }
 
     private void verifyAllBackups() {
 
-        backupButton.setEnabled(false);
-        verifyButton.setEnabled(false);
+        setButtons(false);
+        statusText.setText("Checking backups...");
 
         try {
 
-            if (!backupFolder.exists()) {
-                statusText.setText(
-                    "No backup folder found."
-                );
-                return;
-            }
+            File[] files = getBackupFiles();
 
-            File[] files = backupFolder.listFiles(
-                (dir, name) ->
-                    name.toLowerCase(Locale.US).endsWith(".db")
-            );
-
-            if (files == null || files.length == 0) {
-                statusText.setText(
-                    "No database backup files found."
-                );
+            if (files.length == 0) {
+                statusText.setText("No backup files found.");
                 return;
             }
 
             StringBuilder report = new StringBuilder();
 
-            int passed = 0;
-            int failed = 0;
+            int valid = 0;
+            int invalid = 0;
 
-            report.append("BACKUP VERIFICATION\n\n");
+            report.append("BACKUP VERIFICATION REPORT\n\n");
             report.append("Total files: ")
                 .append(files.length)
                 .append("\n\n");
 
+            SimpleDateFormat dateFormat =
+                new SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US);
+
             for (File file : files) {
 
-                report.append("File: ")
+                report.append("FILE: ")
                     .append(file.getName())
                     .append("\n");
 
-                report.append("Size: ")
-                    .append(file.length() / 1024)
-                    .append(" KB\n");
+                report.append("DATE: ")
+                    .append(dateFormat.format(
+                        new Date(file.lastModified())
+                    ))
+                    .append("\n");
 
-                String result;
+                report.append("SIZE: ")
+                    .append(String.format(
+                        Locale.US, "%.2f KB",
+                        file.length() / 1024.0
+                    ))
+                    .append("\n");
 
                 try {
-                    result = checkDatabase(file);
+
+                    String result = checkDatabase(file);
+
+                    if ("ok".equalsIgnoreCase(result)) {
+                        valid++;
+                        report.append("STATUS: VALID\n");
+                    } else {
+                        invalid++;
+                        report.append("STATUS: INVALID\n");
+                        report.append("Reason: ")
+                            .append(result)
+                            .append("\n");
+                    }
+
                 } catch (Exception e) {
-                    result = "ERROR: " + e.getMessage();
+                    invalid++;
+                    report.append("STATUS: ERROR\n");
+                    report.append(e.getMessage()).append("\n");
                 }
 
-                if ("ok".equalsIgnoreCase(result)) {
-                    passed++;
-                    report.append("Status: VALID\n");
-                } else {
-                    failed++;
-                    report.append("Status: INVALID\n");
-                    report.append("Reason: ")
-                        .append(result)
-                        .append("\n");
-                }
-
-                report.append("--------------------\n");
+                report.append("----------------------------\n");
             }
 
-            report.append("\nRESULT\n");
-            report.append("Valid backups: ")
-                .append(passed)
-                .append("\n");
-
-            report.append("Invalid backups: ")
-                .append(failed)
-                .append("\n");
-
-            report.append("\nLocation:\n")
-                .append(backupFolder.getAbsolutePath());
+            report.append("\nSUMMARY\n");
+            report.append("Valid: ").append(valid).append("\n");
+            report.append("Invalid: ").append(invalid).append("\n");
 
             statusText.setText(report.toString());
-
-            Toast.makeText(
-                this,
-                "Verification completed!",
-                Toast.LENGTH_LONG
-            ).show();
 
         } catch (Exception e) {
 
             statusText.setText(
-                "VERIFICATION FAILED!\n\n" + e.getMessage()
+                "VERIFICATION ERROR\n\n" + e.getMessage()
             );
 
         } finally {
-            backupButton.setEnabled(true);
-            verifyButton.setEnabled(true);
+            setButtons(true);
         }
+    }
+
+    private void showBackupList() {
+
+        File[] files = getBackupFiles();
+
+        StringBuilder report = new StringBuilder();
+
+        report.append("BACKUP HISTORY\n\n");
+        report.append("Total backups: ")
+            .append(files.length)
+            .append("\n\n");
+
+        SimpleDateFormat dateFormat =
+            new SimpleDateFormat("dd-MM-yyyy HH:mm:ss", Locale.US);
+
+        for (File file : files) {
+
+            report.append("FILE: ")
+                .append(file.getName())
+                .append("\n");
+
+            report.append("DATE: ")
+                .append(dateFormat.format(
+                    new Date(file.lastModified())
+                ))
+                .append("\n");
+
+            report.append("SIZE: ")
+                .append(String.format(
+                    Locale.US, "%.2f KB",
+                    file.length() / 1024.0
+                ))
+                .append("\n\n");
+        }
+
+        statusText.setText(report.toString());
+    }
+
+    private File[] getBackupFiles() {
+
+        if (!backupFolder.exists()) {
+            return new File[0];
+        }
+
+        File[] files = backupFolder.listFiles(
+            (dir, name) ->
+                name.toLowerCase(Locale.US).endsWith(".db")
+        );
+
+        if (files == null) {
+            return new File[0];
+        }
+
+        Arrays.sort(files, new Comparator<File>() {
+            @Override
+            public int compare(File a, File b) {
+                return Long.compare(
+                    b.lastModified(),
+                    a.lastModified()
+                );
+            }
+        });
+
+        return files;
     }
 
     private String checkDatabase(File file) {
@@ -291,25 +334,19 @@ public class DatabaseBackupActivity extends Activity {
             );
 
             cursor = database.rawQuery(
-                "PRAGMA integrity_check",
-                null
+                "PRAGMA integrity_check", null
             );
 
             if (cursor.moveToFirst()) {
                 return cursor.getString(0);
             }
 
-            return "No integrity result";
+            return "No result";
 
         } finally {
 
-            if (cursor != null) {
-                cursor.close();
-            }
-
-            if (database != null) {
-                database.close();
-            }
+            if (cursor != null) cursor.close();
+            if (database != null) database.close();
         }
     }
 
@@ -319,11 +356,8 @@ public class DatabaseBackupActivity extends Activity {
     ) throws IOException {
 
         try (
-            FileInputStream input =
-                new FileInputStream(source);
-
-            FileOutputStream output =
-                new FileOutputStream(destination)
+            FileInputStream input = new FileInputStream(source);
+            FileOutputStream output = new FileOutputStream(destination)
         ) {
 
             byte[] buffer = new byte[8192];
@@ -336,5 +370,10 @@ public class DatabaseBackupActivity extends Activity {
             output.flush();
             output.getFD().sync();
         }
+    }
+
+    private void setButtons(boolean enabled) {
+        backupButton.setEnabled(enabled);
+        verifyButton.setEnabled(enabled);
     }
 }
