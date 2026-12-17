@@ -27,9 +27,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     }
 
     // AUTOMATIC BACKUP REQUEST
-    private void requestAutomaticBackup() {
-        AutomaticBackupManager.createBackup(appContext, null);
-    }
+   private void requestAutomaticBackup() {
+    AutomaticBackupWorkScheduler.schedule(appContext);
+}
 
     // SALE ITEM
     public static class SaleItem {
