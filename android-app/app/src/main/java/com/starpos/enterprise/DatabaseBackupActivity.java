@@ -24,14 +24,21 @@ public class DatabaseBackupActivity extends Activity {
 
     private TextView statusText;
     private Button backupButton;
+    private Button verifyButton;
 
     private ProductDatabaseHelper helper;
+    private File backupFolder;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         helper = new ProductDatabaseHelper(this);
+
+        backupFolder = new File(
+            getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
+            "STAR_POS_BACKUPS"
+        );
 
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
@@ -48,7 +55,7 @@ public class DatabaseBackupActivity extends Activity {
         statusText = new TextView(this);
         statusText.setText(
             "Database Backup System\n\n" +
-            "Your business database can be backed up safely."
+            "Create and verify your business database backups."
         );
         statusText.setTextSize(16);
         statusText.setPadding(10, 20, 10, 25);
@@ -58,7 +65,12 @@ public class DatabaseBackupActivity extends Activity {
         backupButton.setText("CREATE BACKUP NOW");
         layout.addView(backupButton);
 
+        verifyButton = new Button(this);
+        verifyButton.setText("VERIFY ALL BACKUPS");
+        layout.addView(verifyButton);
+
         backupButton.setOnClickListener(v -> createBackup());
+        verifyButton.setOnClickListener(v -> verifyAllBackups());
 
         setContentView(layout);
     }
@@ -66,13 +78,13 @@ public class DatabaseBackupActivity extends Activity {
     private void createBackup() {
 
         backupButton.setEnabled(false);
+        verifyButton.setEnabled(false);
+
         statusText.setText("Preparing database backup...");
 
         try {
 
             SQLiteDatabase db = helper.getWritableDatabase();
-
-            // CHECKPOINT SQLITE WAL
 
             Cursor checkpoint = db.rawQuery(
                 "PRAGMA wal_checkpoint(FULL)",
@@ -81,7 +93,6 @@ public class DatabaseBackupActivity extends Activity {
 
             try {
                 if (checkpoint.moveToFirst()) {
-
                     int busy = checkpoint.getInt(0);
 
                     if (busy != 0) {
@@ -94,34 +105,18 @@ public class DatabaseBackupActivity extends Activity {
                 checkpoint.close();
             }
 
-            // DATABASE FILE
-
             File databaseFile = getDatabasePath("star_pos.db");
 
             if (!databaseFile.exists()) {
-                throw new IOException(
-                    "Database file not found."
-                );
+                throw new IOException("Database file not found.");
             }
-
-            // BACKUP FOLDER
-
-            File backupFolder = new File(
-                getExternalFilesDir(
-                    Environment.DIRECTORY_DOCUMENTS
-                ),
-                "STAR_POS_BACKUPS"
-            );
 
             if (!backupFolder.exists() &&
                 !backupFolder.mkdirs()) {
-
                 throw new IOException(
                     "Could not create backup folder."
                 );
             }
-
-            // BACKUP FILE NAME
 
             String timestamp = new SimpleDateFormat(
                 "yyyyMMdd_HHmmss",
@@ -133,20 +128,25 @@ public class DatabaseBackupActivity extends Activity {
                 "STAR_POS_" + timestamp + ".db"
             );
 
-            // COPY DATABASE
-
             copyDatabase(databaseFile, backupFile);
 
             if (backupFile.length() == 0) {
                 backupFile.delete();
+                throw new IOException("Backup file is empty.");
+            }
 
+            String result = checkDatabase(backupFile);
+
+            if (!"ok".equalsIgnoreCase(result)) {
+                backupFile.delete();
                 throw new IOException(
-                    "Backup file is empty."
+                    "Backup verification failed: " + result
                 );
             }
 
             statusText.setText(
                 "BACKUP SUCCESSFUL!\n\n" +
+                "Verification: PASSED\n\n" +
                 "File: " + backupFile.getName() +
                 "\n\nSize: " + backupFile.length() +
                 " bytes\n\nLocation:\n" +
@@ -155,7 +155,7 @@ public class DatabaseBackupActivity extends Activity {
 
             Toast.makeText(
                 this,
-                "Backup created successfully!",
+                "Backup created and verified!",
                 Toast.LENGTH_LONG
             ).show();
 
@@ -172,8 +172,144 @@ public class DatabaseBackupActivity extends Activity {
             ).show();
 
         } finally {
-
             backupButton.setEnabled(true);
+            verifyButton.setEnabled(true);
+        }
+    }
+
+    private void verifyAllBackups() {
+
+        backupButton.setEnabled(false);
+        verifyButton.setEnabled(false);
+
+        try {
+
+            if (!backupFolder.exists()) {
+                statusText.setText(
+                    "No backup folder found."
+                );
+                return;
+            }
+
+            File[] files = backupFolder.listFiles(
+                (dir, name) ->
+                    name.toLowerCase(Locale.US).endsWith(".db")
+            );
+
+            if (files == null || files.length == 0) {
+                statusText.setText(
+                    "No database backup files found."
+                );
+                return;
+            }
+
+            StringBuilder report = new StringBuilder();
+
+            int passed = 0;
+            int failed = 0;
+
+            report.append("BACKUP VERIFICATION\n\n");
+            report.append("Total files: ")
+                .append(files.length)
+                .append("\n\n");
+
+            for (File file : files) {
+
+                report.append("File: ")
+                    .append(file.getName())
+                    .append("\n");
+
+                report.append("Size: ")
+                    .append(file.length() / 1024)
+                    .append(" KB\n");
+
+                String result;
+
+                try {
+                    result = checkDatabase(file);
+                } catch (Exception e) {
+                    result = "ERROR: " + e.getMessage();
+                }
+
+                if ("ok".equalsIgnoreCase(result)) {
+                    passed++;
+                    report.append("Status: VALID\n");
+                } else {
+                    failed++;
+                    report.append("Status: INVALID\n");
+                    report.append("Reason: ")
+                        .append(result)
+                        .append("\n");
+                }
+
+                report.append("--------------------\n");
+            }
+
+            report.append("\nRESULT\n");
+            report.append("Valid backups: ")
+                .append(passed)
+                .append("\n");
+
+            report.append("Invalid backups: ")
+                .append(failed)
+                .append("\n");
+
+            report.append("\nLocation:\n")
+                .append(backupFolder.getAbsolutePath());
+
+            statusText.setText(report.toString());
+
+            Toast.makeText(
+                this,
+                "Verification completed!",
+                Toast.LENGTH_LONG
+            ).show();
+
+        } catch (Exception e) {
+
+            statusText.setText(
+                "VERIFICATION FAILED!\n\n" + e.getMessage()
+            );
+
+        } finally {
+            backupButton.setEnabled(true);
+            verifyButton.setEnabled(true);
+        }
+    }
+
+    private String checkDatabase(File file) {
+
+        SQLiteDatabase database = null;
+        Cursor cursor = null;
+
+        try {
+
+            database = SQLiteDatabase.openDatabase(
+                file.getAbsolutePath(),
+                null,
+                SQLiteDatabase.OPEN_READONLY
+            );
+
+            cursor = database.rawQuery(
+                "PRAGMA integrity_check",
+                null
+            );
+
+            if (cursor.moveToFirst()) {
+                return cursor.getString(0);
+            }
+
+            return "No integrity result";
+
+        } finally {
+
+            if (cursor != null) {
+                cursor.close();
+            }
+
+            if (database != null) {
+                database.close();
+            }
         }
     }
 
