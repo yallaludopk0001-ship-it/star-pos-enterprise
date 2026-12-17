@@ -769,8 +769,8 @@ public class DatabaseBackupActivity extends Activity {
 
     private void setButtons(boolean enabled) {
 
-        backupButton.setEnabled(enabled);
-        verifyButton.setEnabled(enabled);
-        syncDriveButton.setEnabled(enabled);
-    }
+    backupButton.setEnabled(enabled);
+    verifyButton.setEnabled(enabled);
+    connectDriveButton.setEnabled(enabled);
+    syncDriveButton.setEnabled(enabled);
 }
