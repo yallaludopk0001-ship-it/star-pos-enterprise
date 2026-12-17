@@ -774,3 +774,4 @@ public class DatabaseBackupActivity extends Activity {
     connectDriveButton.setEnabled(enabled);
     syncDriveButton.setEnabled(enabled);
 }
+}
