@@ -12,7 +12,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.IOException;
+
 import java.nio.charset.StandardCharsets;
+
+import java.security.MessageDigest;
+
 import java.util.UUID;
 
 public class DatabaseRestoreManager {
@@ -31,13 +35,18 @@ public class DatabaseRestoreManager {
     private static final String ROLLBACK_NAME =
             "star_pos_pre_restore.db";
 
+    private static final String MARKER_MAGIC =
+            "STAR_POS_RESTORE_V2";
+
     private final Context appContext;
 
     public DatabaseRestoreManager(Context context) {
         appContext = context.getApplicationContext();
     }
 
+    // ==========================================
     // DATABASE PATHS
+    // ==========================================
 
     private File getDatabaseFolder() {
         return appContext.getDatabasePath(DB_NAME)
@@ -62,6 +71,13 @@ public class DatabaseRestoreManager {
         );
     }
 
+    private File getTemporaryMarker() {
+        return new File(
+                appContext.getFilesDir(),
+                MARKER_NAME + ".tmp"
+        );
+    }
+
     private File getRollbackFile() {
         return new File(
                 getDatabaseFolder(),
@@ -69,12 +85,256 @@ public class DatabaseRestoreManager {
         );
     }
 
-    public boolean hasPendingRestore() {
-        return getMarkerFile().exists()
-                && getPendingRestoreFile().exists();
+    private File getPendingTemporaryFile() {
+        return new File(
+                getDatabaseFolder(),
+                PENDING_NAME + ".tmp"
+        );
     }
 
-    // VERIFY DATABASE
+    public boolean hasPendingRestore() {
+        return getMarkerFile().exists();
+    }
+
+    // ==========================================
+    // MARKER INFORMATION
+    // ==========================================
+
+    private static class RestoreMarker {
+
+        String safetyPath;
+        String pendingHash;
+        String safetyHash;
+        boolean modernFormat;
+    }
+
+    private RestoreMarker readMarker()
+            throws IOException {
+
+        File markerFile = getMarkerFile();
+
+        if (!markerFile.exists()) {
+            throw new IOException(
+                    "Restore marker not found."
+            );
+        }
+
+        try (
+                FileInputStream input =
+                        new FileInputStream(markerFile);
+
+                BufferedReader reader =
+                        new BufferedReader(
+                                new InputStreamReader(
+                                        input,
+                                        StandardCharsets.UTF_8
+                                )
+                        )
+        ) {
+
+            String first = reader.readLine();
+
+            if (first == null || first.trim().isEmpty()) {
+                throw new IOException(
+                        "Restore marker is empty."
+                );
+            }
+
+            RestoreMarker marker =
+                    new RestoreMarker();
+
+            if (MARKER_MAGIC.equals(first)) {
+
+                marker.modernFormat = true;
+
+                marker.safetyPath = reader.readLine();
+                marker.pendingHash = reader.readLine();
+                marker.safetyHash = reader.readLine();
+
+            } else {
+
+                // Compatibility with the old marker format.
+
+                marker.modernFormat = false;
+                marker.safetyPath = first;
+                marker.pendingHash = "";
+                marker.safetyHash = "";
+            }
+
+            if (marker.safetyPath == null ||
+                    marker.safetyPath.trim().isEmpty()) {
+
+                throw new IOException(
+                        "Safety backup path is missing."
+                );
+            }
+
+            return marker;
+        }
+    }
+
+    // ==========================================
+    // FILE UTILITIES
+    // ==========================================
+
+    private void safeDelete(File file)
+            throws IOException {
+
+        if (file != null &&
+                file.exists() &&
+                !file.delete()) {
+
+            throw new IOException(
+                    "Could not delete file: " +
+                    file.getAbsolutePath()
+            );
+        }
+    }
+
+    private void copyFile(
+            File source,
+            File destination
+    ) throws IOException {
+
+        if (source == null ||
+                !source.exists() ||
+                source.length() <= 0) {
+
+            throw new IOException(
+                    "Source file is missing or empty."
+            );
+        }
+
+        File parent = destination.getParentFile();
+
+        if (parent != null &&
+                !parent.exists() &&
+                !parent.mkdirs()) {
+
+            throw new IOException(
+                    "Destination folder unavailable."
+            );
+        }
+
+        try (
+                FileInputStream input =
+                        new FileInputStream(source);
+
+                FileOutputStream output =
+                        new FileOutputStream(destination)
+        ) {
+
+            byte[] buffer = new byte[16384];
+
+            int length;
+
+            while ((length = input.read(buffer)) != -1) {
+                output.write(buffer, 0, length);
+            }
+
+            output.flush();
+            output.getFD().sync();
+        }
+    }
+
+    private void renameFile(
+            File source,
+            File destination
+    ) throws IOException {
+
+        if (source == null || !source.exists()) {
+            throw new IOException(
+                    "Rename source does not exist."
+            );
+        }
+
+        File parent = destination.getParentFile();
+
+        if (parent != null &&
+                !parent.exists() &&
+                !parent.mkdirs()) {
+
+            throw new IOException(
+                    "Rename destination folder unavailable."
+            );
+        }
+
+        if (destination.exists()) {
+            throw new IOException(
+                    "Rename destination already exists."
+            );
+        }
+
+        if (!source.renameTo(destination)) {
+            throw new IOException(
+                    "Could not rename " +
+                    source.getName()
+            );
+        }
+    }
+
+    // ==========================================
+    // SHA-256
+    // ==========================================
+
+    private String calculateSHA256(File file)
+            throws Exception {
+
+        if (file == null || !file.exists()) {
+            throw new IOException(
+                    "Cannot calculate hash. File missing."
+            );
+        }
+
+        MessageDigest digest =
+                MessageDigest.getInstance("SHA-256");
+
+        try (FileInputStream input =
+                     new FileInputStream(file)) {
+
+            byte[] buffer = new byte[16384];
+
+            int length;
+
+            while ((length = input.read(buffer)) != -1) {
+                digest.update(buffer, 0, length);
+            }
+        }
+
+        byte[] hash = digest.digest();
+
+        StringBuilder result = new StringBuilder();
+
+        for (byte value : hash) {
+            result.append(
+                    String.format(
+                            java.util.Locale.US,
+                            "%02x",
+                            value & 0xff
+                    )
+            );
+        }
+
+        return result.toString();
+    }
+
+    private boolean hashMatches(
+            File file,
+            String expectedHash
+    ) throws Exception {
+
+        if (expectedHash == null ||
+                expectedHash.trim().isEmpty()) {
+            return true;
+        }
+
+        return calculateSHA256(file)
+                .equalsIgnoreCase(expectedHash.trim());
+    }
+
+    // ==========================================
+    // DATABASE VERIFICATION
+    // ==========================================
 
     public boolean verifyRestoreDatabase(File file)
             throws Exception {
@@ -103,16 +363,16 @@ public class DatabaseRestoreManager {
                 );
             }
 
-            Cursor cursor = db.rawQuery(
+            Cursor integrity = db.rawQuery(
                     "PRAGMA integrity_check",
                     null
             );
 
             try {
 
-                if (!cursor.moveToFirst() ||
+                if (!integrity.moveToFirst() ||
                         !"ok".equalsIgnoreCase(
-                                cursor.getString(0)
+                                integrity.getString(0)
                         )) {
 
                     throw new IOException(
@@ -121,7 +381,7 @@ public class DatabaseRestoreManager {
                 }
 
             } finally {
-                cursor.close();
+                integrity.close();
             }
 
             String[] requiredTables = {
@@ -140,7 +400,7 @@ public class DatabaseRestoreManager {
 
             for (String table : requiredTables) {
 
-                Cursor tableCursor = db.rawQuery(
+                Cursor cursor = db.rawQuery(
                         "SELECT name FROM sqlite_master " +
                         "WHERE type='table' AND name=?",
                         new String[]{table}
@@ -148,14 +408,15 @@ public class DatabaseRestoreManager {
 
                 try {
 
-                    if (!tableCursor.moveToFirst()) {
+                    if (!cursor.moveToFirst()) {
                         throw new IOException(
-                                "Required table missing: " + table
+                                "Required table missing: " +
+                                table
                         );
                     }
 
                 } finally {
-                    tableCursor.close();
+                    cursor.close();
                 }
             }
 
@@ -166,7 +427,9 @@ public class DatabaseRestoreManager {
         }
     }
 
-    // CHECKPOINT DATABASE
+    // ==========================================
+    // DATABASE CHECKPOINT
+    // ==========================================
 
     private void checkpointDatabase(
             SQLiteDatabase db
@@ -181,7 +444,7 @@ public class DatabaseRestoreManager {
 
             if (!cursor.moveToFirst()) {
                 throw new IOException(
-                        "Database checkpoint returned no result."
+                        "Database checkpoint failed."
                 );
             }
 
@@ -193,7 +456,7 @@ public class DatabaseRestoreManager {
                     (log >= 0 && checkpointed < log)) {
 
                 throw new IOException(
-                        "Database is busy. Close other screens and try again."
+                        "Database is busy. Close other screens."
                 );
             }
 
@@ -202,131 +465,98 @@ public class DatabaseRestoreManager {
         }
     }
 
-    // FILE COPY
+    // ==========================================
+    // SQLITE SIDE FILES
+    // ==========================================
 
-    private void copyFile(
-            File source,
-            File destination
-    ) throws IOException {
-
-        File parent = destination.getParentFile();
-
-        if (parent != null &&
-                !parent.exists() &&
-                !parent.mkdirs()) {
-
-            throw new IOException(
-                    "Destination folder could not be created."
-            );
-        }
-
-        try (
-                FileInputStream input =
-                        new FileInputStream(source);
-
-                FileOutputStream output =
-                        new FileOutputStream(destination)
-        ) {
-
-            byte[] buffer = new byte[8192];
-
-            int length;
-
-            while ((length = input.read(buffer)) != -1) {
-                output.write(buffer, 0, length);
-            }
-
-            output.flush();
-            output.getFD().sync();
-        }
-    }
-
-    // SAFE DELETE
-
-    private void safeDelete(File file)
+    private void deleteLiveSidecars()
             throws IOException {
 
-        if (file.exists() && !file.delete()) {
-            throw new IOException(
-                    "Could not delete file: " +
-                    file.getName()
-            );
-        }
+        String path =
+                getLiveDatabase().getAbsolutePath();
+
+        safeDelete(new File(path + "-wal"));
+        safeDelete(new File(path + "-shm"));
+        safeDelete(new File(path + "-journal"));
     }
 
+    // ==========================================
     // CREATE SAFETY BACKUP
+    // ==========================================
 
     private File createSafetyBackup()
             throws Exception {
 
+        File documents =
+                appContext.getExternalFilesDir(
+                        Environment.DIRECTORY_DOCUMENTS
+                );
+
+        if (documents == null) {
+            throw new IOException(
+                    "Device storage unavailable."
+            );
+        }
+
+        File folder = new File(
+                documents,
+                "STAR_POS_BACKUPS"
+        );
+
+        if (!folder.exists() &&
+                !folder.mkdirs()) {
+
+            throw new IOException(
+                    "Safety backup folder unavailable."
+            );
+        }
+
+        File safetyFile = new File(
+                folder,
+                "STAR_POS_SAFETY_" +
+                System.currentTimeMillis() +
+                "_" +
+                UUID.randomUUID() +
+                ".db"
+        );
+
         ProductDatabaseHelper helper =
                 new ProductDatabaseHelper(appContext);
-
-        File safetyFile;
 
         try {
 
             SQLiteDatabase db =
                     helper.getWritableDatabase();
 
-            checkpointDatabase(db);
-
-            File documents =
-                    appContext.getExternalFilesDir(
-                            Environment.DIRECTORY_DOCUMENTS
-                    );
-
-            if (documents == null) {
+            if (safetyFile.exists()) {
                 throw new IOException(
-                        "Device storage unavailable."
+                        "Safety backup filename collision."
                 );
             }
 
-            File folder = new File(
-                    documents,
-                    "STAR_POS_BACKUPS"
-            );
+            String path =
+                    safetyFile.getAbsolutePath()
+                            .replace("'", "''");
 
-            if (!folder.exists() &&
-                    !folder.mkdirs()) {
+            // VACUUM INTO creates a consistent SQLite snapshot.
+            // It includes committed data from the WAL.
 
-                throw new IOException(
-                        "Safety backup folder unavailable."
-                );
-            }
-
-            safetyFile = new File(
-                    folder,
-                    "STAR_POS_SAFETY_" +
-                    System.currentTimeMillis() +
-                    "_" +
-                    UUID.randomUUID() +
-                    ".db"
+            db.execSQL(
+                    "VACUUM INTO '" + path + "'"
             );
 
         } finally {
             helper.close();
         }
 
-        File liveDatabase = getLiveDatabase();
-
-        if (!liveDatabase.exists()) {
-            throw new IOException(
-                    "Current database not found."
-            );
-        }
-
-        copyFile(
-                liveDatabase,
-                safetyFile
-        );
-
         verifyRestoreDatabase(safetyFile);
 
         return safetyFile;
     }
 
+    // ==========================================
     // PREPARE RESTORE
+    // ==========================================
 
     public File prepareRestore(File downloadedFile)
             throws Exception {
@@ -336,119 +566,150 @@ public class DatabaseRestoreManager {
                 getRollbackFile().exists()) {
 
             throw new IOException(
-                    "Previous restore files exist. Recovery is required first."
+                    "Previous restore files exist. " +
+                    "Recovery is required first."
             );
         }
 
         verifyRestoreDatabase(downloadedFile);
 
+        // Keep a permanent safety copy.
+
         File safetyBackup =
                 createSafetyBackup();
 
-        File pendingFile =
+        File pending =
                 getPendingRestoreFile();
 
+        File temporaryPending =
+                getPendingTemporaryFile();
+
         File temporaryMarker =
-                new File(
-                        appContext.getFilesDir(),
-                        MARKER_NAME + ".tmp"
-                );
+                getTemporaryMarker();
 
         try {
 
-            safeDelete(pendingFile);
+            safeDelete(temporaryPending);
             safeDelete(temporaryMarker);
 
             copyFile(
                     downloadedFile,
-                    pendingFile
+                    temporaryPending
             );
 
-            verifyRestoreDatabase(pendingFile);
+            verifyRestoreDatabase(temporaryPending);
+
+            renameFile(
+                    temporaryPending,
+                    pending
+            );
+
+            String pendingHash =
+                    calculateSHA256(pending);
+
+            String safetyHash =
+                    calculateSHA256(safetyBackup);
 
             try (
                     FileOutputStream output =
                             new FileOutputStream(temporaryMarker)
             ) {
 
+                String markerContent =
+                        MARKER_MAGIC + "\n" +
+                        safetyBackup.getAbsolutePath() + "\n" +
+                        pendingHash + "\n" +
+                        safetyHash + "\n";
+
                 output.write(
-                        safetyBackup.getAbsolutePath()
-                                .getBytes(StandardCharsets.UTF_8)
+                        markerContent.getBytes(
+                                StandardCharsets.UTF_8
+                        )
                 );
 
                 output.flush();
                 output.getFD().sync();
             }
 
-            if (!temporaryMarker.renameTo(getMarkerFile())) {
-                throw new IOException(
-                        "Restore marker could not be created."
-                );
-            }
+            renameFile(
+                    temporaryMarker,
+                    getMarkerFile()
+            );
 
             return safetyBackup;
 
         } catch (Exception e) {
 
-            safeDelete(pendingFile);
+            safeDelete(temporaryPending);
             safeDelete(temporaryMarker);
+            safeDelete(pending);
+
+            // Safety backup is intentionally retained.
 
             throw e;
         }
     }
 
-    // READ SAFETY BACKUP PATH
+    // ==========================================
+    // RESTORE ROLLBACK
+    // ==========================================
 
-    private File readSafetyBackupPath()
+    private void restoreRollbackDatabase()
+            throws Exception {
+
+        File live = getLiveDatabase();
+        File rollback = getRollbackFile();
+
+        verifyRestoreDatabase(rollback);
+
+        safeDelete(live);
+
+        deleteLiveSidecars();
+
+        renameFile(
+                rollback,
+                live
+        );
+
+        verifyRestoreDatabase(live);
+    }
+
+    // ==========================================
+    // RECOVERY CLEANUP
+    // ==========================================
+
+    private void cleanupCommittedRestore()
             throws IOException {
 
-        try (
-                FileInputStream input =
-                        new FileInputStream(getMarkerFile());
+        // The live database has already been verified.
+        // Rollback deletion is cleanup, not the commit itself.
 
-                BufferedReader reader =
-                        new BufferedReader(
-                                new InputStreamReader(
-                                        input,
-                                        StandardCharsets.UTF_8
-                                )
-                        )
-        ) {
+        safeDelete(getMarkerFile());
+        safeDelete(getPendingRestoreFile());
+        safeDelete(getPendingTemporaryFile());
+        safeDelete(getTemporaryMarker());
 
-            String path = reader.readLine();
-
-            if (path == null ||
-                    path.trim().isEmpty()) {
-
-                throw new IOException(
-                        "Safety backup path is missing."
-                );
-            }
-
-            return new File(path);
+        try {
+            safeDelete(getRollbackFile());
+        } catch (IOException ignored) {
+            // Retain rollback for next startup recovery.
         }
     }
 
-    // REMOVE DATABASE SIDE FILES
-
-    private void deleteSidecar(String path)
+    private void cancelPendingRestore()
             throws IOException {
 
-        safeDelete(new File(path));
+        safeDelete(getMarkerFile());
+        safeDelete(getPendingRestoreFile());
+        safeDelete(getPendingTemporaryFile());
+        safeDelete(getTemporaryMarker());
+
+        // Never delete the permanent safety backup.
     }
 
-    private void deleteLiveSidecars()
-            throws IOException {
-
-        String path =
-                getLiveDatabase().getAbsolutePath();
-
-        deleteSidecar(path + "-wal");
-        deleteSidecar(path + "-shm");
-        deleteSidecar(path + "-journal");
-    }
-
+    // ==========================================
     // RECOVER INTERRUPTED RESTORE
+    // ==========================================
 
     public boolean recoverInterruptedRestore()
             throws Exception {
@@ -456,69 +717,199 @@ public class DatabaseRestoreManager {
         File live = getLiveDatabase();
         File rollback = getRollbackFile();
         File pending = getPendingRestoreFile();
-        File marker = getMarkerFile();
+        File markerFile = getMarkerFile();
 
-        if (!rollback.exists()) {
-            return false;
+        // CASE 1:
+        // A rollback database exists.
+        // Determine whether the new database was committed.
+
+        if (rollback.exists()) {
+
+            verifyRestoreDatabase(rollback);
+
+            boolean liveValid = false;
+
+            if (live.exists()) {
+
+                try {
+                    verifyRestoreDatabase(live);
+                    liveValid = true;
+                } catch (Exception ignored) {
+                    liveValid = false;
+                }
+            }
+
+            if (liveValid) {
+
+                // No marker means commit was already completed.
+                if (!markerFile.exists()) {
+
+                    cleanupCommittedRestore();
+                    return true;
+                }
+
+                RestoreMarker marker = readMarker();
+
+                boolean newDatabaseInstalled = false;
+
+                if (marker.pendingHash != null &&
+                        !marker.pendingHash.trim().isEmpty()) {
+
+                    newDatabaseInstalled =
+                            hashMatches(
+                                    live,
+                                    marker.pendingHash
+                            );
+                }
+
+                if (newDatabaseInstalled) {
+
+                    cleanupCommittedRestore();
+                    return true;
+                }
+            }
+
+            // New database is missing, invalid, or incomplete.
+            // Restore the original database.
+
+            restoreRollbackDatabase();
+
+            cancelPendingRestore();
+
+            return true;
         }
 
-        // Always verify the original database first.
+        // CASE 2:
+        // Marker exists but no rollback database exists.
 
-        verifyRestoreDatabase(rollback);
+        if (markerFile.exists()) {
 
-        // If installed database is valid,
-        // finish the successful restore cleanup.
+            RestoreMarker marker = readMarker();
 
-        if (live.exists()) {
+            File safety = new File(
+                    marker.safetyPath
+            );
 
-            try {
+            if (!safety.exists()) {
+                throw new IOException(
+                        "Safety backup is missing. " +
+                        "Manual recovery is required."
+                );
+            }
+
+            verifyRestoreDatabase(safety);
+
+            if (!hashMatches(
+                    safety,
+                    marker.safetyHash
+            )) {
+
+                throw new IOException(
+                        "Safety backup hash mismatch."
+                );
+            }
+
+            boolean liveValid = false;
+
+            if (live.exists()) {
+
+                try {
+                    verifyRestoreDatabase(live);
+                    liveValid = true;
+                } catch (Exception ignored) {
+                    liveValid = false;
+                }
+            }
+
+            if (!liveValid) {
+
+                // Recover the safety snapshot.
+
+                File recoveryTemp = new File(
+                        getDatabaseFolder(),
+                        DB_NAME + ".recovery.tmp"
+                );
+
+                safeDelete(recoveryTemp);
+
+                copyFile(
+                        safety,
+                        recoveryTemp
+                );
+
+                verifyRestoreDatabase(recoveryTemp);
+
+                safeDelete(live);
+
+                deleteLiveSidecars();
+
+                renameFile(
+                        recoveryTemp,
+                        live
+                );
 
                 verifyRestoreDatabase(live);
 
-                safeDelete(marker);
-                safeDelete(pending);
-                safeDelete(rollback);
+                cancelPendingRestore();
 
                 return true;
-
-            } catch (Exception invalidDatabase) {
-
-                // Continue with original database recovery.
             }
+
+            // If pending is missing or invalid,
+            // cancel the incomplete restore.
+
+            boolean pendingValid = false;
+
+            if (pending.exists()) {
+
+                try {
+
+                    verifyRestoreDatabase(pending);
+
+                    pendingValid = hashMatches(
+                            pending,
+                            marker.pendingHash
+                    );
+
+                } catch (Exception ignored) {
+                    pendingValid = false;
+                }
+            }
+
+            if (!pendingValid) {
+
+                cancelPendingRestore();
+
+                return true;
+            }
+
+            // Everything is ready for normal startup apply.
+
+            return false;
         }
 
-        // Remove invalid or incomplete new database.
+        // CASE 3:
+        // No marker and no rollback.
+        // Any temporary pending file is incomplete.
 
-        safeDelete(live);
-
-        deleteLiveSidecars();
-
-        // Restore original database.
-
-        if (!rollback.renameTo(live)) {
-            throw new IOException(
-                    "CRITICAL: Original database recovery failed."
-            );
+        if (getPendingTemporaryFile().exists()) {
+            safeDelete(getPendingTemporaryFile());
+            return true;
         }
 
-        // Verify recovered database.
-
-        verifyRestoreDatabase(live);
-
-        // Cancel interrupted restore.
-
-        safeDelete(marker);
-        safeDelete(pending);
-
-        return true;
+        return false;
     }
 
-    // RESTORE DATABASE ON APP START
+    // ==========================================
+    // APPLY RESTORE ON APP START
+    // ==========================================
 
     public boolean applyPendingRestore()
             throws Exception {
 
-        if (!getMarkerFile().exists()) {
+        File markerFile = getMarkerFile();
+
+        if (!markerFile.exists()) {
             return false;
         }
 
@@ -526,11 +917,35 @@ public class DatabaseRestoreManager {
         File live = getLiveDatabase();
         File rollback = getRollbackFile();
 
+        RestoreMarker marker = readMarker();
+
         File safetyBackup =
-                readSafetyBackupPath();
+                new File(marker.safetyPath);
+
+        // Verify all restore components first.
 
         verifyRestoreDatabase(safetyBackup);
         verifyRestoreDatabase(pending);
+
+        if (!hashMatches(
+                safetyBackup,
+                marker.safetyHash
+        )) {
+
+            throw new IOException(
+                    "Safety backup hash verification failed."
+            );
+        }
+
+        if (!hashMatches(
+                pending,
+                marker.pendingHash
+        )) {
+
+            throw new IOException(
+                    "Pending restore hash verification failed."
+            );
+        }
 
         if (!live.exists()) {
             throw new IOException(
@@ -540,11 +955,11 @@ public class DatabaseRestoreManager {
 
         if (rollback.exists()) {
             throw new IOException(
-                    "Recovery file already exists."
+                    "Rollback file already exists. Recovery required."
             );
         }
 
-        // Checkpoint current database.
+        // Checkpoint the current database before replacement.
 
         SQLiteDatabase currentDb =
                 SQLiteDatabase.openDatabase(
@@ -555,64 +970,67 @@ public class DatabaseRestoreManager {
 
         try {
             checkpointDatabase(currentDb);
-
         } finally {
             currentDb.close();
         }
 
-        // Protect original database.
+        // Protect the current database first.
 
-        if (!live.renameTo(rollback)) {
-            throw new IOException(
-                    "Could not protect the current database."
-            );
-        }
+        renameFile(
+                live,
+                rollback
+        );
 
         try {
 
             deleteLiveSidecars();
 
-            if (!pending.renameTo(live)) {
-                throw new IOException(
-                        "Could not install the restore database."
-                );
-            }
+            // Install the pending database.
+
+            renameFile(
+                    pending,
+                    live
+            );
+
+            // Verify the installed database.
 
             verifyRestoreDatabase(live);
 
-            // Remove marker first.
-            // Keep rollback until marker is removed.
+            if (!hashMatches(
+                    live,
+                    marker.pendingHash
+            )) {
 
-            safeDelete(getMarkerFile());
+                throw new IOException(
+                        "Installed database hash mismatch."
+                );
+            }
 
-            // Restore is now committed.
+            // Commit point:
+            // Remove marker only after successful verification.
 
-            safeDelete(rollback);
+            safeDelete(markerFile);
+
+            // Rollback is no longer required after commit.
+            // If deletion fails, startup recovery will clean it.
+
+            try {
+                safeDelete(rollback);
+            } catch (IOException ignored) {
+                // Keep verified new database.
+            }
 
             return true;
 
         } catch (Exception restoreError) {
 
-            // Restore original database.
+            // Restore the original database.
 
             try {
 
-                safeDelete(live);
+                restoreRollbackDatabase();
 
-                deleteLiveSidecars();
-
-                if (!rollback.renameTo(live)) {
-                    throw new IOException(
-                            "CRITICAL: Original database recovery failed."
-                    );
-                }
-
-                verifyRestoreDatabase(live);
-
-                // Cancel failed restore.
-
-                safeDelete(getMarkerFile());
-                safeDelete(pending);
+                cancelPendingRestore();
 
             } catch (Exception recoveryError) {
 
@@ -620,11 +1038,15 @@ public class DatabaseRestoreManager {
                         restoreError
                 );
 
-                throw recoveryError;
+                throw new IOException(
+                        "CRITICAL: Restore failed and " +
+                        "automatic rollback needs recovery.",
+                        recoveryError
+                );
             }
 
             throw new IOException(
-                    "Restore failed. Original database was restored.",
+                    "Restore failed. Original database restored.",
                     restoreError
             );
         }
