@@ -717,7 +717,7 @@ public class AutomaticBackupWorker extends Worker {
 
             if (!callbackReceived) {
 
-                throw new Exception(
+                throw new IllegalStateException(
                         "Backup finished but callback was not received."
                 );
             }
