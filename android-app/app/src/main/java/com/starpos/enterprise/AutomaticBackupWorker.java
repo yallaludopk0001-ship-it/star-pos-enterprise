@@ -36,13 +36,8 @@ public class AutomaticBackupWorker extends Worker {
     private static final long BACKUP_TIMEOUT =
             TimeUnit.MINUTES.toMillis(8);
 
-    /*
-     * If the worker stops or times out, the backup manager
-     * may still be working in the background.
-     *
-     * Keep the job leased for longer before recovery can
-     * make it available to another worker.
-     */
+    private static final long CANCELLATION_WAIT_TIMEOUT =
+            TimeUnit.SECONDS.toMillis(90);
 
     private static final long RECOVERY_LEASE_DURATION =
             TimeUnit.HOURS.toMillis(1);
@@ -53,14 +48,37 @@ public class AutomaticBackupWorker extends Worker {
 
     private static final String[] REQUIRED_TABLES = {
             "products",
+            "product_code_counter",
             "sales",
             "sale_items",
+            "bill_counter",
             "suppliers",
             "purchases",
             "purchase_items",
+            "purchase_counter",
             "customers",
             "customer_transactions"
     };
+
+    // -------------------------------------------------
+    // ACTIVE WORKER STATE
+    // -------------------------------------------------
+
+    private volatile AutomaticBackupManager.BackupHandle
+            activeBackupHandle;
+
+    private volatile BackupQueueDatabase activeQueue;
+
+    private volatile long activeJobId = -1;
+
+    // -------------------------------------------------
+    // WAIT RESULTS
+    // -------------------------------------------------
+
+    private static final int WAIT_COMPLETED = 1;
+    private static final int WAIT_CANCELLED = 2;
+    private static final int WAIT_STOPPED = 3;
+    private static final int WAIT_CANCELLATION_PENDING = 4;
 
     // -------------------------------------------------
     // CONSTRUCTOR
@@ -70,8 +88,59 @@ public class AutomaticBackupWorker extends Worker {
             @NonNull Context context,
             @NonNull WorkerParameters params
     ) {
-
         super(context, params);
+    }
+
+    // -------------------------------------------------
+    // WORKER STOP CALLBACK
+    // -------------------------------------------------
+
+    @Override
+    public void onStopped() {
+
+        super.onStopped();
+
+        Log.w(
+                TAG,
+                "Worker stop requested."
+        );
+
+        AutomaticBackupManager.BackupHandle handle =
+                activeBackupHandle;
+
+        if (handle != null) {
+
+            try {
+
+                handle.cancel();
+
+                Log.w(
+                        TAG,
+                        "Backup cancellation requested."
+                );
+
+            } catch (Exception e) {
+
+                Log.e(
+                        TAG,
+                        "Backup cancellation request failed.",
+                        e
+                );
+            }
+        }
+
+        BackupQueueDatabase queue =
+                activeQueue;
+
+        long jobId = activeJobId;
+
+        if (queue != null && jobId > 0) {
+
+            extendLeaseForRecovery(
+                    queue,
+                    jobId
+            );
+        }
     }
 
     // -------------------------------------------------
@@ -92,11 +161,16 @@ public class AutomaticBackupWorker extends Worker {
 
         ScheduledFuture<?> leaseTask = null;
 
+        AutomaticBackupManager.BackupHandle backupHandle = null;
+
         try {
 
             // STEP 1: OPEN BACKUP QUEUE
 
-            queue = BackupQueueDatabase.getInstance(context);
+            queue =
+                    BackupQueueDatabase.getInstance(context);
+
+            activeQueue = queue;
 
             // STEP 2: RECOVER EXPIRED JOBS
 
@@ -107,7 +181,8 @@ public class AutomaticBackupWorker extends Worker {
 
                 Log.w(
                         TAG,
-                        "Recovered expired backup jobs: " + recovered
+                        "Recovered expired backup jobs: " +
+                                recovered
                 );
             }
 
@@ -128,19 +203,17 @@ public class AutomaticBackupWorker extends Worker {
                         "No due backup job available."
                 );
 
-                /*
-                 * finally will check whether a future
-                 * pending job needs to be scheduled.
-                 */
-
                 return Result.success();
             }
 
             final long jobId = job.id;
 
+            activeJobId = jobId;
+
             Log.i(
                     TAG,
-                    "Backup job claimed. ID: " + jobId
+                    "Backup job claimed. ID: " +
+                            jobId
             );
 
             // STEP 4: START LEASE RENEWAL
@@ -160,7 +233,8 @@ public class AutomaticBackupWorker extends Worker {
                             }
                     );
 
-            final BackupQueueDatabase activeQueue = queue;
+            final BackupQueueDatabase activeQueueReference =
+                    queue;
 
             leaseTask = leaseExecutor.scheduleAtFixedRate(
                     () -> {
@@ -172,7 +246,7 @@ public class AutomaticBackupWorker extends Worker {
                             }
 
                             boolean renewed =
-                                    activeQueue.extendLease(
+                                    activeQueueReference.extendLease(
                                             jobId,
                                             LEASE_DURATION
                                     );
@@ -181,8 +255,8 @@ public class AutomaticBackupWorker extends Worker {
 
                                 Log.w(
                                         TAG,
-                                        "Lease renewal failed. Job: "
-                                                + jobId
+                                        "Lease renewal failed. Job: " +
+                                                jobId
                                 );
                             }
 
@@ -194,13 +268,14 @@ public class AutomaticBackupWorker extends Worker {
                                     e
                             );
                         }
+
                     },
                     LEASE_RENEW_INTERVAL,
                     LEASE_RENEW_INTERVAL,
                     TimeUnit.MILLISECONDS
             );
 
-            // STEP 5: START AUTOMATIC BACKUP
+            // STEP 5: PREPARE CALLBACK
 
             CountDownLatch latch =
                     new CountDownLatch(1);
@@ -211,90 +286,95 @@ public class AutomaticBackupWorker extends Worker {
             AtomicReference<String> backupError =
                     new AtomicReference<>();
 
-            AutomaticBackupManager.createBackup(
-                    context,
-                    new AutomaticBackupManager.BackupCallback() {
+            // STEP 6: START BACKUP AND GET HANDLE
 
-                        @Override
-                        public void onSuccess(File file) {
+            backupHandle =
+                    AutomaticBackupManager.createBackup(
+                            context,
+                            new AutomaticBackupManager.BackupCallback() {
 
-                            backupFile.set(file);
+                                @Override
+                                public void onSuccess(File file) {
 
-                            latch.countDown();
-                        }
+                                    backupFile.set(file);
 
-                        @Override
-                        public void onFailure(String error) {
+                                    latch.countDown();
+                                }
 
-                            backupError.set(error);
+                                @Override
+                                public void onFailure(String error) {
 
-                            latch.countDown();
-                        }
-                    }
-            );
+                                    backupError.set(error);
 
-            // STEP 6: WAIT FOR BACKUP RESULT
-
-            long deadline =
-                    System.nanoTime()
-                            + TimeUnit.MILLISECONDS.toNanos(
-                                    BACKUP_TIMEOUT
-                            );
-
-            while (latch.getCount() > 0) {
-
-                if (isStopped()) {
-
-                    Log.w(
-                            TAG,
-                            "Worker stopped. Job will be recovered later."
+                                    latch.countDown();
+                                }
+                            }
                     );
 
-                    extendLeaseForRecovery(queue, jobId);
+            activeBackupHandle = backupHandle;
 
-                    return Result.success();
-                }
+            // STEP 7: HANDLE STOP RACE
 
-                long remaining =
-                        deadline - System.nanoTime();
+            if (isStopped()) {
 
-                if (remaining <= 0) {
-                    break;
-                }
+                backupHandle.cancel();
 
-                latch.await(
-                        Math.min(
-                                TimeUnit.NANOSECONDS.toMillis(
-                                        remaining
-                                ) + 1,
-                                1000
-                        ),
-                        TimeUnit.MILLISECONDS
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
                 );
-            }
-
-            // STEP 7: HANDLE TIMEOUT
-
-            if (latch.getCount() > 0) {
-
-                Log.e(
-                        TAG,
-                        "Backup timeout. Job left leased for recovery."
-                );
-
-                /*
-                 * Do not mark retry here.
-                 * The backup manager may still be writing.
-                 */
-
-                extendLeaseForRecovery(queue, jobId);
 
                 return Result.success();
             }
 
-            // STEP 8: CHECK BACKUP RESULT
+            // STEP 8: WAIT FOR BACKUP
 
-            File completedFile = backupFile.get();
+            int waitResult =
+                    awaitBackup(
+                            backupHandle,
+                            latch,
+                            queue,
+                            jobId
+                    );
+
+            if (waitResult == WAIT_STOPPED) {
+
+                Log.w(
+                        TAG,
+                        "Worker stopped. Backup cancellation requested."
+                );
+
+                return Result.success();
+            }
+
+            if (waitResult == WAIT_CANCELLATION_PENDING) {
+
+                Log.w(
+                        TAG,
+                        "Backup cancellation is still finishing. Job left leased."
+                );
+
+                return Result.success();
+            }
+
+            if (waitResult == WAIT_CANCELLED) {
+
+                Log.w(
+                        TAG,
+                        "Backup cancelled safely. Saving retry status."
+                );
+
+                return handleFailure(
+                        queue,
+                        job,
+                        "Backup cancelled before completion."
+                );
+            }
+
+            // STEP 9: CHECK CALLBACK RESULT
+
+            File completedFile =
+                    backupFile.get();
 
             if (completedFile == null) {
 
@@ -314,7 +394,7 @@ public class AutomaticBackupWorker extends Worker {
                 );
             }
 
-            // STEP 9: CHECK FILE
+            // STEP 10: CHECK FILE
 
             if (!completedFile.exists()
                     || !completedFile.isFile()
@@ -327,7 +407,17 @@ public class AutomaticBackupWorker extends Worker {
                 );
             }
 
-            // STEP 10: VERIFY SQLITE DATABASE
+            if (isStopped()) {
+
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
+                );
+
+                return Result.success();
+            }
+
+            // STEP 11: VERIFY SQLITE DATABASE
 
             String integrityError =
                     verifyDatabase(completedFile);
@@ -341,7 +431,17 @@ public class AutomaticBackupWorker extends Worker {
                 );
             }
 
-            // STEP 11: CALCULATE SHA-256
+            if (isStopped()) {
+
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
+                );
+
+                return Result.success();
+            }
+
+            // STEP 12: CALCULATE SHA-256
 
             String sha256 =
                     AutomaticBackupManager.calculateSHA256(
@@ -358,7 +458,17 @@ public class AutomaticBackupWorker extends Worker {
                 );
             }
 
-            // STEP 12: SAVE COMPLETED JOB
+            if (isStopped()) {
+
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
+                );
+
+                return Result.success();
+            }
+
+            // STEP 13: SAVE COMPLETED JOB
 
             boolean saved =
                     queue.markLocalComplete(
@@ -378,8 +488,8 @@ public class AutomaticBackupWorker extends Worker {
 
             Log.i(
                     TAG,
-                    "Backup successfully completed. Job ID: "
-                            + job.id
+                    "Backup successfully completed. Job ID: " +
+                            job.id
             );
 
             return Result.success();
@@ -393,6 +503,8 @@ public class AutomaticBackupWorker extends Worker {
                     "Worker interrupted.",
                     e
             );
+
+            cancelActiveBackup();
 
             if (queue != null && job != null) {
 
@@ -412,7 +524,28 @@ public class AutomaticBackupWorker extends Worker {
                     e
             );
 
+            cancelActiveBackup();
+
             if (queue != null && job != null) {
+
+                /*
+                 * If backup cancellation has not finished,
+                 * do not make the job immediately available.
+                 */
+
+                AutomaticBackupManager.BackupHandle handle =
+                        activeBackupHandle;
+
+                if (handle != null &&
+                        !handle.isFinished()) {
+
+                    extendLeaseForRecovery(
+                            queue,
+                            job.id
+                    );
+
+                    return Result.success();
+                }
 
                 return handleFailure(
                         queue,
@@ -421,16 +554,11 @@ public class AutomaticBackupWorker extends Worker {
                 );
             }
 
-            /*
-             * If the queue could not be opened or no job
-             * was claimed, WorkManager may retry this work.
-             */
-
             return Result.retry();
 
         } finally {
 
-            // STEP 13: STOP LEASE RENEWAL
+            // STEP 14: STOP LEASE RENEWAL
 
             if (leaseTask != null) {
 
@@ -442,13 +570,11 @@ public class AutomaticBackupWorker extends Worker {
                 leaseExecutor.shutdownNow();
             }
 
-            /*
-             * STEP 14:
-             * Schedule the next pending job.
-             *
-             * Scheduler reads the next attempt time
-             * from BackupQueueDatabase.
-             */
+            activeBackupHandle = null;
+            activeQueue = null;
+            activeJobId = -1;
+
+            // STEP 15: SCHEDULE NEXT JOB
 
             try {
 
@@ -464,6 +590,209 @@ public class AutomaticBackupWorker extends Worker {
                         e
                 );
             }
+        }
+    }
+
+    // -------------------------------------------------
+    // WAIT FOR BACKUP AND CANCELLATION
+    // -------------------------------------------------
+
+    private int awaitBackup(
+            AutomaticBackupManager.BackupHandle handle,
+            CountDownLatch callbackLatch,
+            BackupQueueDatabase queue,
+            long jobId
+    ) throws InterruptedException {
+
+        if (handle == null) {
+
+            throw new IllegalStateException(
+                    "Backup handle دستیاب نہیں۔"
+            );
+        }
+
+        long deadline =
+                System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(
+                                BACKUP_TIMEOUT
+                        );
+
+        while (callbackLatch.getCount() > 0 &&
+                !handle.isFinished()) {
+
+            if (isStopped()) {
+
+                handle.cancel();
+
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
+                );
+
+                boolean finished =
+                        waitForCancellationFinish(handle);
+
+                if (!finished) {
+
+                    extendLeaseForRecovery(
+                            queue,
+                            jobId
+                    );
+                }
+
+                return WAIT_STOPPED;
+            }
+
+            long remaining =
+                    deadline - System.nanoTime();
+
+            if (remaining <= 0) {
+
+                Log.e(
+                        TAG,
+                        "Backup timeout. Requesting cancellation."
+                );
+
+                handle.cancel();
+
+                boolean finished =
+                        waitForCancellationFinish(handle);
+
+                if (finished) {
+
+                    return WAIT_CANCELLED;
+                }
+
+                extendLeaseForRecovery(
+                        queue,
+                        jobId
+                );
+
+                return WAIT_CANCELLATION_PENDING;
+            }
+
+            callbackLatch.await(
+                    Math.min(
+                            TimeUnit.NANOSECONDS.toMillis(
+                                    remaining
+                            ) + 1,
+                            500
+                    ),
+                    TimeUnit.MILLISECONDS
+            );
+        }
+
+        // Cancellation may suppress the callback.
+
+        if (handle.isCancellationRequested()) {
+
+            boolean finished =
+                    waitForCancellationFinish(handle);
+
+            if (finished) {
+                return WAIT_CANCELLED;
+            }
+
+            extendLeaseForRecovery(
+                    queue,
+                    jobId
+            );
+
+            return WAIT_CANCELLATION_PENDING;
+        }
+
+        /*
+         * Manager marks the handle finished before posting
+         * its callback to the main thread.
+         * Give that callback time to arrive.
+         */
+
+        if (callbackLatch.getCount() > 0) {
+
+            boolean callbackReceived =
+                    callbackLatch.await(
+                            5,
+                            TimeUnit.SECONDS
+                    );
+
+            if (!callbackReceived) {
+
+                throw new Exception(
+                        "Backup finished but callback was not received."
+                );
+            }
+        }
+
+        return WAIT_COMPLETED;
+    }
+
+    // -------------------------------------------------
+    // WAIT FOR MANAGER TO FINISH CANCELLATION
+    // -------------------------------------------------
+
+    private boolean waitForCancellationFinish(
+            AutomaticBackupManager.BackupHandle handle
+    ) throws InterruptedException {
+
+        if (handle == null) {
+            return true;
+        }
+
+        long deadline =
+                System.nanoTime()
+                        + TimeUnit.MILLISECONDS.toNanos(
+                                CANCELLATION_WAIT_TIMEOUT
+                        );
+
+        while (!handle.isFinished()) {
+
+            long remaining =
+                    deadline - System.nanoTime();
+
+            if (remaining <= 0) {
+                return false;
+            }
+
+            TimeUnit.MILLISECONDS.sleep(250);
+        }
+
+        Log.i(
+                TAG,
+                "Backup manager confirmed operation finished."
+        );
+
+        return true;
+    }
+
+    // -------------------------------------------------
+    // CANCEL ACTIVE BACKUP
+    // -------------------------------------------------
+
+    private void cancelActiveBackup() {
+
+        AutomaticBackupManager.BackupHandle handle =
+                activeBackupHandle;
+
+        if (handle == null) {
+            return;
+        }
+
+        try {
+
+            handle.cancel();
+
+            Log.w(
+                    TAG,
+                    "Active backup cancellation requested."
+            );
+
+        } catch (Exception e) {
+
+            Log.e(
+                    TAG,
+                    "Could not cancel active backup.",
+                    e
+            );
         }
     }
 
@@ -488,16 +817,16 @@ public class AutomaticBackupWorker extends Worker {
 
                 Log.i(
                         TAG,
-                        "Recovery lease extended for job: "
-                                + jobId
+                        "Recovery lease extended for job: " +
+                                jobId
                 );
 
             } else {
 
                 Log.w(
                         TAG,
-                        "Could not extend recovery lease for job: "
-                                + jobId
+                        "Could not extend recovery lease for job: " +
+                                jobId
                 );
             }
 
@@ -523,7 +852,8 @@ public class AutomaticBackupWorker extends Worker {
 
         try {
 
-            int nextAttempt = job.attempts + 1;
+            int nextAttempt =
+                    job.attempts + 1;
 
             if (nextAttempt >= MAX_TOTAL_ATTEMPTS) {
 
@@ -537,8 +867,8 @@ public class AutomaticBackupWorker extends Worker {
 
                     Log.e(
                             TAG,
-                            "Could not mark job permanently failed: "
-                                    + job.id
+                            "Could not mark job permanently failed: " +
+                                    job.id
                     );
 
                     return Result.retry();
@@ -546,15 +876,9 @@ public class AutomaticBackupWorker extends Worker {
 
                 Log.e(
                         TAG,
-                        "Maximum backup attempts reached. Job: "
-                                + job.id
+                        "Maximum backup attempts reached. Job: " +
+                                job.id
                 );
-
-                /*
-                 * The permanent failure has been saved
-                 * in the queue. This worker has completed
-                 * its processing successfully.
-                 */
 
                 return Result.success();
             }
@@ -570,8 +894,8 @@ public class AutomaticBackupWorker extends Worker {
 
                 Log.e(
                         TAG,
-                        "Could not save retry status for job: "
-                                + job.id
+                        "Could not save retry status for job: " +
+                                job.id
                 );
 
                 return Result.retry();
@@ -579,16 +903,9 @@ public class AutomaticBackupWorker extends Worker {
 
             Log.w(
                     TAG,
-                    "Backup retry saved. Attempt: "
-                            + nextAttempt
+                    "Backup retry saved. Attempt: " +
+                            nextAttempt
             );
-
-            /*
-             * Do not use Result.retry() here.
-             *
-             * The queue stores the retry time.
-             * finally schedules the next worker using that time.
-             */
 
             return Result.success();
 
@@ -638,7 +955,6 @@ public class AutomaticBackupWorker extends Worker {
             }
 
             cursor.close();
-
             cursor = null;
 
             // CHECK 2: DATABASE VERSION
@@ -653,7 +969,8 @@ public class AutomaticBackupWorker extends Worker {
                 return "Could not read database version.";
             }
 
-            int version = cursor.getInt(0);
+            int version =
+                    cursor.getInt(0);
 
             if (version < 5) {
 
@@ -661,7 +978,6 @@ public class AutomaticBackupWorker extends Worker {
             }
 
             cursor.close();
-
             cursor = null;
 
             // CHECK 3: REQUIRED TABLES
@@ -679,17 +995,14 @@ public class AutomaticBackupWorker extends Worker {
                                 && cursor.getInt(0) == 1;
 
                 cursor.close();
-
                 cursor = null;
 
                 if (!exists) {
 
-                    return "Required database table missing: "
-                            + table;
+                    return "Required database table missing: " +
+                            table;
                 }
             }
-
-            // ALL CHECKS PASSED
 
             return null;
 
@@ -701,8 +1014,8 @@ public class AutomaticBackupWorker extends Worker {
                     e
             );
 
-            return "Database verification error: "
-                    + getErrorMessage(e);
+            return "Database verification error: " +
+                    getErrorMessage(e);
 
         } finally {
 
@@ -711,16 +1024,15 @@ public class AutomaticBackupWorker extends Worker {
                 try {
                     cursor.close();
                 } catch (Exception ignored) {
-                    // Ignore cursor close failure.
                 }
             }
 
-            if (database != null && database.isOpen()) {
+            if (database != null &&
+                    database.isOpen()) {
 
                 try {
                     database.close();
                 } catch (Exception ignored) {
-                    // Ignore database close failure.
                 }
             }
         }
@@ -733,21 +1045,23 @@ public class AutomaticBackupWorker extends Worker {
     private String getErrorMessage(Exception e) {
 
         if (e == null) {
-
             return "Unknown backup error.";
         }
 
-        String message = e.getMessage();
+        String message =
+                e.getMessage();
 
         if (message == null ||
                 message.trim().isEmpty()) {
 
-            message = e.getClass().getSimpleName();
+            message =
+                    e.getClass().getSimpleName();
         }
 
         if (message.length() > 2000) {
 
-            message = message.substring(0, 2000);
+            message =
+                    message.substring(0, 2000);
         }
 
         return message;
