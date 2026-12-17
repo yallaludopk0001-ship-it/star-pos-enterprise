@@ -3,48 +3,29 @@ package com.starpos.enterprise;
 
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/**
- * STAR POS Enterprise
- *
- * Central database operation coordinator.
- *
- * SHARED LOCK:
- * Normal database write operations.
- *
- * EXCLUSIVE LOCK:
- * Backup snapshots, database restoration,
- * and maintenance operations.
- *
- * IMPORTANT:
- * This lock coordinates threads inside this
- * Android application process only.
- */
 public final class DatabaseOperationLock {
 
-    private static final String TAG =
-            "STAR_POS_DATABASE_LOCK";
+    private static final String TAG = "STAR_POS_DB_LOCK";
 
-    private static final long DEFAULT_TIMEOUT =
-            30;
+    private static final long DEFAULT_TIMEOUT_SECONDS = 30;
 
-    private static final TimeUnit DEFAULT_TIME_UNIT =
-            TimeUnit.SECONDS;
-
-    /**
-     * Fair lock prevents indefinite preference
-     * for newly arriving threads over queued threads.
+    /*
+     * Shared lock:
+     * Used by normal database operations.
+     *
+     * Exclusive lock:
+     * Used by backup, restore and maintenance.
+     *
+     * Fair mode helps prevent indefinite starvation.
      */
+
     private static final ReentrantReadWriteLock LOCK =
             new ReentrantReadWriteLock(true);
 
     private DatabaseOperationLock() {
-        throw new AssertionError(
-                "DatabaseOperationLock cannot be instantiated"
-        );
     }
 
     // =====================================================
@@ -52,43 +33,23 @@ public final class DatabaseOperationLock {
     // =====================================================
 
     public enum Operation {
-
         DATABASE_WRITE,
-
         BACKUP_SNAPSHOT,
-
         RESTORE,
-
         MAINTENANCE
-
     }
 
     // =====================================================
     // LOCK GUARD
     // =====================================================
 
-    /**
-     * Represents an acquired lock.
-     *
-     * Always use try-with-resources.
-     *
-     * Example:
-     *
-     * try (Guard guard = acquireDatabaseWrite()) {
-     *     // Database operation
-     * }
-     */
-    public static final class Guard
-            implements AutoCloseable {
+    public static final class Guard implements AutoCloseable {
 
         private final Lock heldLock;
-
+        private final Thread ownerThread;
         private final Operation operation;
 
-        private final Thread ownerThread;
-
-        private final AtomicBoolean closed =
-                new AtomicBoolean(false);
+        private volatile boolean closed = false;
 
         private Guard(
                 Lock heldLock,
@@ -96,137 +57,93 @@ public final class DatabaseOperationLock {
         ) {
 
             this.heldLock = heldLock;
-
             this.operation = operation;
-
-            this.ownerThread =
-                    Thread.currentThread();
+            this.ownerThread = Thread.currentThread();
         }
 
-        /**
-         * Returns operation type.
-         */
         public Operation getOperation() {
-
             return operation;
         }
 
-        /**
-         * Returns true if guard is released.
-         */
         public boolean isClosed() {
-
-            return closed.get();
+            return closed;
         }
 
-        /**
-         * Returns true if current thread
-         * owns this guard.
-         */
         public boolean isOwnedByCurrentThread() {
-
-            return Thread.currentThread() ==
-                    ownerThread;
+            return ownerThread == Thread.currentThread();
         }
 
-        /**
-         * Release acquired lock.
-         */
         @Override
-        public void close() {
+        public synchronized void close() {
 
-            if (!isOwnedByCurrentThread()) {
+            if (ownerThread != Thread.currentThread()) {
 
                 throw new IllegalStateException(
-                        "Lock must be released by " +
-                        "the thread that acquired it."
+                    "Database lock must be released by its owner thread"
                 );
             }
 
-            if (closed.get()) {
+            if (closed) {
                 return;
             }
 
             heldLock.unlock();
 
-            closed.set(true);
+            closed = true;
         }
     }
 
     // =====================================================
-    // DATABASE WRITE LOCK
+    // NORMAL DATABASE WRITE LOCK
     // =====================================================
 
-    /**
-     * Acquires shared lock for normal
-     * database write operations.
-     *
-     * Multiple database operations can
-     * hold shared locks simultaneously.
-     */
     public static Guard acquireDatabaseWrite()
-            throws InterruptedException {
+            throws InterruptedException, TimeoutException {
 
         return acquireDatabaseWrite(
-                DEFAULT_TIMEOUT,
-                DEFAULT_TIME_UNIT
+            DEFAULT_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS
         );
     }
 
-    /**
-     * Acquires shared database write lock
-     * with custom timeout.
-     */
     public static Guard acquireDatabaseWrite(
             long timeout,
             TimeUnit unit
-    ) throws InterruptedException {
+    ) throws InterruptedException, TimeoutException {
 
         return acquireInternal(
-                LOCK.readLock(),
-                Operation.DATABASE_WRITE,
-                timeout,
-                unit,
-                false
+            LOCK.readLock(),
+            Operation.DATABASE_WRITE,
+            timeout,
+            unit,
+            false
         );
     }
 
     // =====================================================
-    // BACKUP LOCK
+    // BACKUP SNAPSHOT LOCK
     // =====================================================
 
-    /**
-     * Acquires exclusive lock for backup.
-     *
-     * Waits for all active database writers
-     * to release their shared locks.
-     *
-     * Prevents new writers until backup
-     * snapshot operation completes.
-     */
     public static Guard acquireBackupSnapshot()
-            throws InterruptedException,
-            TimeoutException {
+            throws InterruptedException, TimeoutException {
 
         return acquireBackupSnapshot(
-                DEFAULT_TIMEOUT,
-                DEFAULT_TIME_UNIT
+            DEFAULT_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS
         );
     }
 
-    /**
-     * Backup lock with custom timeout.
-     */
     public static Guard acquireBackupSnapshot(
             long timeout,
             TimeUnit unit
-    ) throws InterruptedException,
-            TimeoutException {
+    ) throws InterruptedException, TimeoutException {
 
-        return acquireExclusive(
-                Operation.BACKUP_SNAPSHOT,
-                timeout,
-                unit
+        return acquireInternal(
+            LOCK.writeLock(),
+            Operation.BACKUP_SNAPSHOT,
+            timeout,
+            unit,
+            true
         );
     }
 
@@ -234,35 +151,26 @@ public final class DatabaseOperationLock {
     // RESTORE LOCK
     // =====================================================
 
-    /**
-     * Acquires exclusive lock for restore.
-     *
-     * No normal database writer or backup
-     * snapshot can run while this is held.
-     */
     public static Guard acquireRestore()
-            throws InterruptedException,
-            TimeoutException {
+            throws InterruptedException, TimeoutException {
 
         return acquireRestore(
-                DEFAULT_TIMEOUT,
-                DEFAULT_TIME_UNIT
+            DEFAULT_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS
         );
     }
 
-    /**
-     * Restore lock with custom timeout.
-     */
     public static Guard acquireRestore(
             long timeout,
             TimeUnit unit
-    ) throws InterruptedException,
-            TimeoutException {
+    ) throws InterruptedException, TimeoutException {
 
-        return acquireExclusive(
-                Operation.RESTORE,
-                timeout,
-                unit
+        return acquireInternal(
+            LOCK.writeLock(),
+            Operation.RESTORE,
+            timeout,
+            unit,
+            true
         );
     }
 
@@ -270,57 +178,31 @@ public final class DatabaseOperationLock {
     // MAINTENANCE LOCK
     // =====================================================
 
-    /**
-     * Exclusive lock for maintenance operations.
-     */
     public static Guard acquireMaintenance()
-            throws InterruptedException,
-            TimeoutException {
+            throws InterruptedException, TimeoutException {
 
         return acquireMaintenance(
-                DEFAULT_TIMEOUT,
-                DEFAULT_TIME_UNIT
+            DEFAULT_TIMEOUT_SECONDS,
+            TimeUnit.SECONDS
         );
     }
 
-    /**
-     * Maintenance lock with custom timeout.
-     */
     public static Guard acquireMaintenance(
             long timeout,
             TimeUnit unit
-    ) throws InterruptedException,
-            TimeoutException {
-
-        return acquireExclusive(
-                Operation.MAINTENANCE,
-                timeout,
-                unit
-        );
-    }
-
-    // =====================================================
-    // EXCLUSIVE LOCK HANDLER
-    // =====================================================
-
-    private static Guard acquireExclusive(
-            Operation operation,
-            long timeout,
-            TimeUnit unit
-    ) throws InterruptedException,
-            TimeoutException {
+    ) throws InterruptedException, TimeoutException {
 
         return acquireInternal(
-                LOCK.writeLock(),
-                operation,
-                timeout,
-                unit,
-                true
+            LOCK.writeLock(),
+            Operation.MAINTENANCE,
+            timeout,
+            unit,
+            true
         );
     }
 
     // =====================================================
-    // INTERNAL ACQUISITION
+    // INTERNAL LOCK ACQUISITION
     // =====================================================
 
     private static Guard acquireInternal(
@@ -329,199 +211,109 @@ public final class DatabaseOperationLock {
             long timeout,
             TimeUnit unit,
             boolean exclusive
-    ) throws InterruptedException,
-            TimeoutException {
+    ) throws InterruptedException, TimeoutException {
 
-        validateArguments(
-                timeout,
-                unit,
-                operation
-        );
+        if (requestedLock == null) {
+            throw new IllegalArgumentException(
+                "Requested lock cannot be null"
+            );
+        }
+
+        if (operation == null) {
+            throw new IllegalArgumentException(
+                "Operation cannot be null"
+            );
+        }
+
+        if (unit == null) {
+            throw new IllegalArgumentException(
+                "TimeUnit cannot be null"
+            );
+        }
+
+        if (timeout < 0) {
+            throw new IllegalArgumentException(
+                "Timeout cannot be negative"
+            );
+        }
 
         /*
-         * Prevent shared-to-exclusive upgrade.
+         * ReentrantReadWriteLock does not safely support
+         * upgrading a shared read lock to exclusive write lock.
          *
-         * A thread holding read lock and waiting
-         * for write lock can deadlock.
+         * Detect this before waiting to prevent self-deadlock.
          */
+
         if (exclusive &&
                 LOCK.getReadHoldCount() > 0 &&
                 !LOCK.isWriteLockedByCurrentThread()) {
 
             throw new IllegalStateException(
-                    "Cannot acquire exclusive lock " +
-                    "while holding shared database lock. " +
-                    "Release the shared lock first."
+                "Cannot upgrade database shared lock to exclusive lock. " +
+                "Release the database lock before requesting backup or restore."
             );
         }
 
-        /*
-         * Reentrant exclusive acquisition is allowed
-         * when current thread already owns write lock.
-         *
-         * The lock implementation manages hold count.
-         */
         boolean acquired = requestedLock.tryLock(
-                timeout,
-                unit
+            timeout,
+            unit
         );
 
         if (!acquired) {
 
             throw new TimeoutException(
-                    "Could not acquire " +
-                    operation.name() +
-                    " lock within " +
-                    timeout + " " +
-                    unit.name()
+                "Timed out waiting for database operation lock: " +
+                operation.name()
             );
         }
 
         return new Guard(
-                requestedLock,
-                operation
+            requestedLock,
+            operation
         );
     }
 
     // =====================================================
-    // ARGUMENT VALIDATION
+    // STATUS INFORMATION
     // =====================================================
 
-    private static void validateArguments(
-            long timeout,
-            TimeUnit unit,
-            Operation operation
-    ) {
-
-        if (timeout < 0) {
-
-            throw new IllegalArgumentException(
-                    "Timeout cannot be negative."
-            );
-        }
-
-        if (unit == null) {
-
-            throw new IllegalArgumentException(
-                    "TimeUnit cannot be null."
-            );
-        }
-
-        if (operation == null) {
-
-            throw new IllegalArgumentException(
-                    "Operation cannot be null."
-            );
-        }
-    }
-
-    // =====================================================
-    // OWNERSHIP INFORMATION
-    // =====================================================
-
-    /**
-     * Is current thread holding exclusive lock?
-     */
-    public static boolean
-    isExclusiveLockHeldByCurrentThread() {
-
-        return LOCK.isWriteLockedByCurrentThread();
-    }
-
-    /**
-     * Is current thread holding shared database lock?
-     */
-    public static boolean
-    isDatabaseWriteLockHeldByCurrentThread() {
-
-        return LOCK.getReadHoldCount() > 0;
-    }
-
-    /**
-     * Is current thread holding any database lock?
-     */
-    public static boolean
-    isAnyLockHeldByCurrentThread() {
-
-        return LOCK.isWriteLockedByCurrentThread()
-                || LOCK.getReadHoldCount() > 0;
-    }
-
-    // =====================================================
-    // GLOBAL LOCK INFORMATION
-    // =====================================================
-
-    /**
-     * Number of active shared lock holders.
-     */
-    public static int getActiveDatabaseWriteCount() {
-
-        return LOCK.getReadLockCount();
-    }
-
-    /**
-     * Is an exclusive operation running?
-     */
-    public static boolean
-    isAnyExclusiveOperationRunning() {
-
+    public static boolean isExclusiveLockHeld() {
         return LOCK.isWriteLocked();
     }
 
-    /**
-     * Number of threads waiting for this lock.
-     *
-     * Approximate diagnostic value only.
-     */
-    public static int getWaitingThreadCount() {
+    public static boolean isExclusiveLockHeldByCurrentThread() {
+        return LOCK.isWriteLockedByCurrentThread();
+    }
 
+    public static int getActiveDatabaseWriteCount() {
+        return LOCK.getReadLockCount();
+    }
+
+    public static boolean hasQueuedThreads() {
+        return LOCK.hasQueuedThreads();
+    }
+
+    public static int getQueuedThreadCount() {
         return LOCK.getQueueLength();
     }
 
-    /**
-     * Is any thread currently holding
-     * or waiting for the lock?
-     */
-    public static boolean isLockBusy() {
-
-        return LOCK.isWriteLocked()
-                || LOCK.getReadLockCount() > 0
-                || LOCK.hasQueuedThreads();
-    }
-
-    /**
-     * Is current thread queued for this lock?
-     */
-    public static boolean
-    isCurrentThreadQueued() {
-
-        return LOCK.hasQueuedThread(
-                Thread.currentThread()
-        );
-    }
-
-    // =====================================================
-    // DIAGNOSTIC SUMMARY
-    // =====================================================
-
-    /**
-     * Returns a diagnostic string.
-     *
-     * Does not expose sensitive data.
-     */
     public static String getLockStatus() {
 
-        return TAG +
-                "\nFair: " + LOCK.isFair() +
-                "\nWrite locked: " + LOCK.isWriteLocked() +
-                "\nActive shared holders: " +
-                LOCK.getReadLockCount() +
-                "\nWaiting threads: " +
-                LOCK.getQueueLength() +
-                "\nCurrent thread shared holds: " +
-                LOCK.getReadHoldCount() +
-                "\nCurrent thread exclusive owner: " +
-                LOCK.isWriteLockedByCurrentThread();
-    }
+        return
+            "STAR POS DATABASE LOCK\n" +
+            "Exclusive lock held: " +
+            LOCK.isWriteLocked() + "\n" +
 
+            "Exclusive lock by current thread: " +
+            LOCK.isWriteLockedByCurrentThread() + "\n" +
+
+            "Active shared lock count: " +
+            LOCK.getReadLockCount() + "\n" +
+
+            "Queued threads: " +
+            LOCK.getQueueLength() + "\n" +
+
+            "Queued threads present: " +
+            LOCK.hasQueuedThreads();
+    }
 }
