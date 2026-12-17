@@ -1,4 +1,3 @@
-
 package com.starpos.enterprise;
 
 import android.app.Application;
@@ -23,48 +22,48 @@ public class StarPosApplication extends Application {
                     restoreManager.recoverInterruptedRestore();
 
             if (recovered) {
-                Log.i(
-                        TAG,
-                        "INTERRUPTED RESTORE RECOVERED."
-                );
+                Log.i(TAG,
+                        "INTERRUPTED RESTORE RECOVERED SUCCESSFULLY.");
             }
 
-            // STEP 2: Apply a newly requested restore.
+            // STEP 2: Check for a pending restore.
 
             if (restoreManager.hasPendingRestore()) {
 
-                Log.i(
-                        TAG,
-                        "Pending restore detected."
-                );
+                Log.i(TAG,
+                        "PENDING DATABASE RESTORE DETECTED.");
+
+                // STEP 3: Apply the pending database.
 
                 boolean restored =
                         restoreManager.applyPendingRestore();
 
-                if (restored) {
-                    Log.i(
-                            TAG,
-                            "DATABASE RESTORE COMPLETED SUCCESSFULLY."
+                if (!restored) {
+                    throw new IllegalStateException(
+                            "Pending database restore was not completed."
                     );
                 }
+
+                Log.i(TAG,
+                        "DATABASE RESTORE COMPLETED SUCCESSFULLY.");
             }
 
-            Log.i(
-                    TAG,
-                    "STAR POS DATABASE STARTUP CHECK COMPLETED."
-            );
+            // STEP 4: Startup verification completed.
+
+            Log.i(TAG,
+                    "STAR POS DATABASE STARTUP CHECK COMPLETED.");
 
         } catch (Exception e) {
 
-            Log.e(
-                    TAG,
-                    "DATABASE RESTORE FAILED. STARTUP BLOCKED.",
-                    e
-            );
+            Log.e(TAG,
+                    "DATABASE RECOVERY FAILED. STARTUP BLOCKED.",
+                    e);
+
+            // Do not allow the app to use an uncertain database.
 
             throw new IllegalStateException(
-                    "STAR POS database recovery failed. " +
-                    "Do not continue using the app.",
+                    "STAR POS database recovery failed. "
+                            + "Do not continue using the app.",
                     e
             );
         }
