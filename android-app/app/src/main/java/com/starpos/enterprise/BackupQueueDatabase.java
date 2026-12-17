@@ -8,79 +8,44 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 
-public final class BackupQueueDatabase
-        extends SQLiteOpenHelper {
+public final class BackupQueueDatabase extends SQLiteOpenHelper {
 
-    private static final String TAG =
-            "STAR_BACKUP_QUEUE";
+    private static final String TAG = "STAR_BACKUP_QUEUE";
 
     private static final String DATABASE_NAME =
             "star_pos_backup_queue.db";
 
     private static final int DATABASE_VERSION = 1;
 
-    private static final String TABLE_JOBS =
-            "backup_jobs";
+    private static final String TABLE_JOBS = "backup_jobs";
 
-    private static final String COL_ID =
-            "id";
+    private static final String COL_ID = "id";
+    private static final String COL_REASON = "reason";
+    private static final String COL_STATUS = "status";
+    private static final String COL_ATTEMPTS = "attempts";
+    private static final String COL_CREATED = "created_at";
+    private static final String COL_UPDATED = "updated_at";
+    private static final String COL_NEXT_ATTEMPT = "next_attempt_at";
+    private static final String COL_LEASE = "lease_until";
+    private static final String COL_ERROR = "last_error";
+    private static final String COL_FILE = "backup_file";
+    private static final String COL_HASH = "sha256";
+    private static final String COL_CLOUD_STATUS = "cloud_status";
 
-    private static final String COL_REASON =
-            "reason";
+    public static final String STATUS_PENDING = "PENDING";
+    public static final String STATUS_RUNNING = "RUNNING";
+    public static final String STATUS_LOCAL_COMPLETE = "LOCAL_COMPLETE";
+    public static final String STATUS_FAILED = "FAILED";
 
-    private static final String COL_STATUS =
-            "status";
+    public static final String CLOUD_PENDING = "PENDING";
+    public static final String CLOUD_UPLOADED = "UPLOADED";
+    public static final String CLOUD_FAILED = "FAILED";
 
-    private static final String COL_ATTEMPTS =
-            "attempts";
-
-    private static final String COL_CREATED =
-            "created_at";
-
-    private static final String COL_UPDATED =
-            "updated_at";
-
-    private static final String COL_NEXT_ATTEMPT =
-            "next_attempt_at";
-
-    private static final String COL_LEASE =
-            "lease_until";
-
-    private static final String COL_ERROR =
-            "last_error";
-
-    private static final String COL_FILE =
-            "backup_file";
-
-    private static final String COL_HASH =
-            "sha256";
-
-    private static final String COL_CLOUD_STATUS =
-            "cloud_status";
-
-    public static final String STATUS_PENDING =
-            "PENDING";
-
-    public static final String STATUS_RUNNING =
-            "RUNNING";
-
-    public static final String STATUS_LOCAL_COMPLETE =
-            "LOCAL_COMPLETE";
-
-    public static final String STATUS_FAILED =
-            "FAILED";
-
-    public static final String CLOUD_PENDING =
-            "PENDING";
-
-    public static final String CLOUD_UPLOADED =
-            "UPLOADED";
-
-    public static final String CLOUD_FAILED =
-            "FAILED";
+    private static final long MINIMUM_LEASE_MILLIS = 60000L;
 
     private static volatile BackupQueueDatabase instance;
 
@@ -93,27 +58,16 @@ public final class BackupQueueDatabase
     public static final class BackupJob {
 
         public final long id;
-
         public final String reason;
-
         public final String status;
-
         public final int attempts;
-
         public final long createdAt;
-
         public final long updatedAt;
-
         public final long nextAttemptAt;
-
         public final long leaseUntil;
-
         public final String lastError;
-
         public final String backupFile;
-
         public final String sha256;
-
         public final String cloudStatus;
 
         public BackupJob(
@@ -130,7 +84,6 @@ public final class BackupQueueDatabase
                 String sha256,
                 String cloudStatus
         ) {
-
             this.id = id;
             this.reason = reason;
             this.status = status;
@@ -160,18 +113,20 @@ public final class BackupQueueDatabase
         );
     }
 
-    public static BackupQueueDatabase getInstance(
-            Context context
-    ) {
+    public static BackupQueueDatabase getInstance(Context context) {
+
+        if (context == null) {
+            throw new IllegalArgumentException(
+                    "Context دستیاب نہیں۔"
+            );
+        }
 
         if (instance == null) {
 
             synchronized (BackupQueueDatabase.class) {
 
                 if (instance == null) {
-
-                    instance =
-                            new BackupQueueDatabase(context);
+                    instance = new BackupQueueDatabase(context);
                 }
             }
         }
@@ -189,38 +144,27 @@ public final class BackupQueueDatabase
         String sql =
                 "CREATE TABLE " + TABLE_JOBS + " (" +
 
-                        COL_ID +
-                        " INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                        COL_ID + " INTEGER PRIMARY KEY AUTOINCREMENT, " +
 
-                        COL_REASON +
-                        " TEXT NOT NULL, " +
+                        COL_REASON + " TEXT NOT NULL, " +
 
-                        COL_STATUS +
-                        " TEXT NOT NULL, " +
+                        COL_STATUS + " TEXT NOT NULL, " +
 
-                        COL_ATTEMPTS +
-                        " INTEGER NOT NULL DEFAULT 0, " +
+                        COL_ATTEMPTS + " INTEGER NOT NULL DEFAULT 0, " +
 
-                        COL_CREATED +
-                        " INTEGER NOT NULL, " +
+                        COL_CREATED + " INTEGER NOT NULL, " +
 
-                        COL_UPDATED +
-                        " INTEGER NOT NULL, " +
+                        COL_UPDATED + " INTEGER NOT NULL, " +
 
-                        COL_NEXT_ATTEMPT +
-                        " INTEGER NOT NULL DEFAULT 0, " +
+                        COL_NEXT_ATTEMPT + " INTEGER NOT NULL DEFAULT 0, " +
 
-                        COL_LEASE +
-                        " INTEGER NOT NULL DEFAULT 0, " +
+                        COL_LEASE + " INTEGER NOT NULL DEFAULT 0, " +
 
-                        COL_ERROR +
-                        " TEXT, " +
+                        COL_ERROR + " TEXT, " +
 
-                        COL_FILE +
-                        " TEXT, " +
+                        COL_FILE + " TEXT, " +
 
-                        COL_HASH +
-                        " TEXT, " +
+                        COL_HASH + " TEXT, " +
 
                         COL_CLOUD_STATUS +
                         " TEXT NOT NULL DEFAULT 'PENDING'" +
@@ -238,7 +182,7 @@ public final class BackupQueueDatabase
         db.execSQL(
                 "CREATE INDEX IF NOT EXISTS idx_backup_next_attempt " +
                         "ON " + TABLE_JOBS +
-                        "(" + COL_NEXT_ATTEMPT + ")"
+                        "(" + COL_STATUS + ", " + COL_NEXT_ATTEMPT + ")"
         );
 
         db.execSQL(
@@ -246,6 +190,8 @@ public final class BackupQueueDatabase
                         "ON " + TABLE_JOBS +
                         "(" + COL_CLOUD_STATUS + ")"
         );
+
+        Log.i(TAG, "Backup queue database created.");
     }
 
     // -------------------------------------------------
@@ -260,41 +206,53 @@ public final class BackupQueueDatabase
     ) {
 
         /*
-         * Never drop existing queue data.
-         * Future migrations must be added here.
+         * Existing queue data is never dropped.
+         * Add explicit ALTER TABLE migrations here
+         * if the database schema changes in future.
          */
+    }
+
+    // -------------------------------------------------
+    // SAFE TIME ADDITION
+    // -------------------------------------------------
+
+    private long safeAddTime(
+            long currentTime,
+            long duration
+    ) {
+
+        if (duration < 0) {
+            duration = 0;
+        }
+
+        if (Long.MAX_VALUE - currentTime < duration) {
+            return Long.MAX_VALUE;
+        }
+
+        return currentTime + duration;
     }
 
     // -------------------------------------------------
     // ENQUEUE BACKUP REQUEST
     // -------------------------------------------------
 
-    public long enqueueRequest(
-            String reason
-    ) throws Exception {
+    public long enqueueRequest(String reason) throws Exception {
 
-        if (reason == null ||
-                reason.trim().isEmpty()) {
-
+        if (reason == null || reason.trim().isEmpty()) {
             reason = "GENERAL";
         }
 
+        reason = reason.trim();
+
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            long now =
-                    System.currentTimeMillis();
+            long now = System.currentTimeMillis();
 
             db.beginTransaction();
 
             try {
-
-                /*
-                 * Coalesce requests that are already pending.
-                 * A running job is never overwritten.
-                 */
 
                 Cursor cursor = db.query(
                         TABLE_JOBS,
@@ -311,33 +269,23 @@ public final class BackupQueueDatabase
 
                     if (cursor.moveToFirst()) {
 
-                        long existingId =
-                                cursor.getLong(0);
+                        long existingId = cursor.getLong(0);
 
-                        ContentValues update =
-                                new ContentValues();
+                        ContentValues update = new ContentValues();
 
-                        update.put(
-                                COL_REASON,
-                                reason
-                        );
-
-                        update.put(
-                                COL_UPDATED,
-                                now
-                        );
-
-                        update.put(
-                                COL_NEXT_ATTEMPT,
-                                now
-                        );
+                        update.put(COL_REASON, reason);
+                        update.put(COL_UPDATED, now);
+                        update.put(COL_NEXT_ATTEMPT, now);
+                        update.put(COL_ATTEMPTS, 0);
+                        update.putNull(COL_ERROR);
 
                         db.update(
                                 TABLE_JOBS,
                                 update,
-                                COL_ID + "=?",
+                                COL_ID + "=? AND " + COL_STATUS + "=?",
                                 new String[]{
-                                        String.valueOf(existingId)
+                                        String.valueOf(existingId),
+                                        STATUS_PENDING
                                 }
                         );
 
@@ -347,34 +295,19 @@ public final class BackupQueueDatabase
                     }
 
                 } finally {
-
                     cursor.close();
                 }
 
-                ContentValues values =
-                        new ContentValues();
+                ContentValues values = new ContentValues();
 
                 values.put(COL_REASON, reason);
-
-                values.put(
-                        COL_STATUS,
-                        STATUS_PENDING
-                );
-
+                values.put(COL_STATUS, STATUS_PENDING);
                 values.put(COL_ATTEMPTS, 0);
-
                 values.put(COL_CREATED, now);
-
                 values.put(COL_UPDATED, now);
-
                 values.put(COL_NEXT_ATTEMPT, now);
-
                 values.put(COL_LEASE, 0);
-
-                values.put(
-                        COL_CLOUD_STATUS,
-                        CLOUD_PENDING
-                );
+                values.put(COL_CLOUD_STATUS, CLOUD_PENDING);
 
                 long id = db.insertOrThrow(
                         TABLE_JOBS,
@@ -387,7 +320,6 @@ public final class BackupQueueDatabase
                 return id;
 
             } finally {
-
                 db.endTransaction();
             }
         }
@@ -397,16 +329,13 @@ public final class BackupQueueDatabase
     // GET NEXT PENDING JOB
     // -------------------------------------------------
 
-    public BackupJob getNextPendingJob()
-            throws Exception {
+    public BackupJob getNextPendingJob() throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getReadableDatabase();
+            SQLiteDatabase db = getReadableDatabase();
 
-            long now =
-                    System.currentTimeMillis();
+            long now = System.currentTimeMillis();
 
             Cursor cursor = db.query(
                     TABLE_JOBS,
@@ -432,8 +361,101 @@ public final class BackupQueueDatabase
                 return readJob(cursor);
 
             } finally {
-
                 cursor.close();
+            }
+        }
+    }
+
+    // -------------------------------------------------
+    // ATOMICALLY CLAIM NEXT PENDING JOB
+    // -------------------------------------------------
+
+    public BackupJob claimNextPendingJob(
+            long leaseDurationMillis
+    ) throws Exception {
+
+        synchronized (databaseLock) {
+
+            SQLiteDatabase db = getWritableDatabase();
+
+            long now = System.currentTimeMillis();
+
+            long leaseUntil = safeAddTime(
+                    now,
+                    Math.max(
+                            MINIMUM_LEASE_MILLIS,
+                            leaseDurationMillis
+                    )
+            );
+
+            db.beginTransaction();
+
+            try {
+
+                long jobId = -1;
+
+                Cursor cursor = db.query(
+                        TABLE_JOBS,
+                        new String[]{COL_ID},
+                        COL_STATUS + "=? AND " +
+                                COL_NEXT_ATTEMPT + "<=?",
+                        new String[]{
+                                STATUS_PENDING,
+                                String.valueOf(now)
+                        },
+                        null,
+                        null,
+                        COL_ID + " ASC",
+                        "1"
+                );
+
+                try {
+
+                    if (cursor.moveToFirst()) {
+                        jobId = cursor.getLong(0);
+                    }
+
+                } finally {
+                    cursor.close();
+                }
+
+                if (jobId == -1) {
+                    db.setTransactionSuccessful();
+                    return null;
+                }
+
+                ContentValues values = new ContentValues();
+
+                values.put(COL_STATUS, STATUS_RUNNING);
+                values.put(COL_UPDATED, now);
+                values.put(COL_LEASE, leaseUntil);
+
+                int changed = db.update(
+                        TABLE_JOBS,
+                        values,
+                        COL_ID + "=? AND " +
+                                COL_STATUS + "=?",
+                        new String[]{
+                                String.valueOf(jobId),
+                                STATUS_PENDING
+                        }
+                );
+
+                if (changed != 1) {
+                    return null;
+                }
+
+                BackupJob claimedJob = getJobFromDatabase(
+                        db,
+                        jobId
+                );
+
+                db.setTransactionSuccessful();
+
+                return claimedJob;
+
+            } finally {
+                db.endTransaction();
             }
         }
     }
@@ -449,41 +471,34 @@ public final class BackupQueueDatabase
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            long now =
-                    System.currentTimeMillis();
+            long now = System.currentTimeMillis();
 
-            ContentValues values =
-                    new ContentValues();
-
-            values.put(
-                    COL_STATUS,
-                    STATUS_RUNNING
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    now
-            );
-
-            values.put(
-                    COL_LEASE,
-                    now + Math.max(
-                            60000,
+            long leaseUntil = safeAddTime(
+                    now,
+                    Math.max(
+                            MINIMUM_LEASE_MILLIS,
                             leaseDurationMillis
                     )
             );
+
+            ContentValues values = new ContentValues();
+
+            values.put(COL_STATUS, STATUS_RUNNING);
+            values.put(COL_UPDATED, now);
+            values.put(COL_LEASE, leaseUntil);
 
             int changed = db.update(
                     TABLE_JOBS,
                     values,
                     COL_ID + "=? AND " +
-                            COL_STATUS + "=?",
+                            COL_STATUS + "=? AND " +
+                            COL_NEXT_ATTEMPT + "<=?",
                     new String[]{
                             String.valueOf(jobId),
-                            STATUS_PENDING
+                            STATUS_PENDING,
+                            String.valueOf(now)
                     }
             );
 
@@ -502,27 +517,22 @@ public final class BackupQueueDatabase
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            long now =
-                    System.currentTimeMillis();
+            long now = System.currentTimeMillis();
 
-            ContentValues values =
-                    new ContentValues();
-
-            values.put(
-                    COL_LEASE,
-                    now + Math.max(
-                            60000,
+            long leaseUntil = safeAddTime(
+                    now,
+                    Math.max(
+                            MINIMUM_LEASE_MILLIS,
                             leaseDurationMillis
                     )
             );
 
-            values.put(
-                    COL_UPDATED,
-                    now
-            );
+            ContentValues values = new ContentValues();
+
+            values.put(COL_LEASE, leaseUntil);
+            values.put(COL_UPDATED, now);
 
             int changed = db.update(
                     TABLE_JOBS,
@@ -565,40 +575,30 @@ public final class BackupQueueDatabase
             );
         }
 
+        File backupFile = new File(backupPath);
+
+        if (!backupFile.exists() ||
+                !backupFile.isFile() ||
+                backupFile.length() <= 0) {
+
+            throw new Exception(
+                    "Backup file موجود یا درست نہیں۔"
+            );
+        }
+
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            ContentValues values =
-                    new ContentValues();
+            ContentValues values = new ContentValues();
 
-            values.put(
-                    COL_STATUS,
-                    STATUS_LOCAL_COMPLETE
-            );
-
-            values.put(
-                    COL_FILE,
-                    backupPath
-            );
-
-            values.put(
-                    COL_HASH,
-                    sha256
-            );
-
-            values.put(
-                    COL_CLOUD_STATUS,
-                    CLOUD_PENDING
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    System.currentTimeMillis()
-            );
-
+            values.put(COL_STATUS, STATUS_LOCAL_COMPLETE);
+            values.put(COL_FILE, backupFile.getAbsolutePath());
+            values.put(COL_HASH, sha256.toLowerCase());
+            values.put(COL_CLOUD_STATUS, CLOUD_PENDING);
+            values.put(COL_UPDATED, System.currentTimeMillis());
             values.put(COL_LEASE, 0);
+            values.putNull(COL_ERROR);
 
             int changed = db.update(
                     TABLE_JOBS,
@@ -627,60 +627,110 @@ public final class BackupQueueDatabase
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            BackupJob job =
-                    getJob(jobId);
+            db.beginTransaction();
 
-            if (job == null ||
-                    !STATUS_RUNNING.equals(job.status)) {
+            try {
 
-                return false;
+                BackupJob job = getJobFromDatabase(
+                        db,
+                        jobId
+                );
+
+                if (job == null ||
+                        !STATUS_RUNNING.equals(job.status)) {
+
+                    return false;
+                }
+
+                int attempts = job.attempts + 1;
+
+                long delaySeconds = calculateRetryDelay(
+                        attempts,
+                        maximumDelaySeconds
+                );
+
+                long now = System.currentTimeMillis();
+
+                long nextAttempt = safeAddTime(
+                        now,
+                        delaySeconds * 1000L
+                );
+
+                ContentValues values = new ContentValues();
+
+                values.put(COL_STATUS, STATUS_PENDING);
+                values.put(COL_ATTEMPTS, attempts);
+                values.put(COL_UPDATED, now);
+                values.put(COL_NEXT_ATTEMPT, nextAttempt);
+                values.put(COL_ERROR, limitError(error));
+                values.put(COL_LEASE, 0);
+
+                int changed = db.update(
+                        TABLE_JOBS,
+                        values,
+                        COL_ID + "=? AND " +
+                                COL_STATUS + "=?",
+                        new String[]{
+                                String.valueOf(jobId),
+                                STATUS_RUNNING
+                        }
+                );
+
+                if (changed != 1) {
+                    return false;
+                }
+
+                db.setTransactionSuccessful();
+
+                return true;
+
+            } finally {
+                db.endTransaction();
             }
+        }
+    }
 
-            int attempts =
-                    job.attempts + 1;
+    // -------------------------------------------------
+    // CALCULATE RETRY DELAY
+    // -------------------------------------------------
 
-            long delaySeconds =
-                    calculateRetryDelay(
-                            attempts,
-                            maximumDelaySeconds
-                    );
+    private long calculateRetryDelay(
+            int attempts,
+            int maximumDelaySeconds
+    ) {
 
-            long now =
-                    System.currentTimeMillis();
+        int max = Math.max(60, maximumDelaySeconds);
 
-            ContentValues values =
-                    new ContentValues();
+        int exponent = Math.min(
+                20,
+                Math.max(0, attempts - 1)
+        );
 
-            values.put(
-                    COL_STATUS,
-                    STATUS_PENDING
-            );
+        long delay = 30L * (1L << exponent);
 
-            values.put(
-                    COL_ATTEMPTS,
-                    attempts
-            );
+        return Math.min(delay, max);
+    }
 
-            values.put(
-                    COL_UPDATED,
-                    now
-            );
+    // -------------------------------------------------
+    // MARK PERMANENT FAILURE
+    // -------------------------------------------------
 
-            values.put(
-                    COL_NEXT_ATTEMPT,
-                    now + TimeUnit.SECONDS.toMillis(
-                            delaySeconds
-                    )
-            );
+    public boolean markFailed(
+            long jobId,
+            String error
+    ) throws Exception {
 
-            values.put(
-                    COL_ERROR,
-                    limitError(error)
-            );
+        synchronized (databaseLock) {
 
+            SQLiteDatabase db = getWritableDatabase();
+
+            ContentValues values = new ContentValues();
+
+            values.put(COL_STATUS, STATUS_FAILED);
+            values.put(COL_ERROR, limitError(error));
+            values.put(COL_UPDATED, System.currentTimeMillis());
             values.put(COL_LEASE, 0);
 
             int changed = db.update(
@@ -699,114 +749,26 @@ public final class BackupQueueDatabase
     }
 
     // -------------------------------------------------
-    // CALCULATE RETRY DELAY
-    // -------------------------------------------------
-
-    private long calculateRetryDelay(
-            int attempts,
-            int maximumDelaySeconds
-    ) {
-
-        int max =
-                Math.max(60, maximumDelaySeconds);
-
-        int exponent =
-                Math.min(20, Math.max(0, attempts - 1));
-
-        long delay =
-                30L * (1L << exponent);
-
-        return Math.min(
-                delay,
-                max
-        );
-    }
-
-    // -------------------------------------------------
-    // MARK PERMANENT FAILURE
-    // -------------------------------------------------
-
-    public boolean markFailed(
-            long jobId,
-            String error
-    ) throws Exception {
-
-        synchronized (databaseLock) {
-
-            SQLiteDatabase db =
-                    getWritableDatabase();
-
-            ContentValues values =
-                    new ContentValues();
-
-            values.put(
-                    COL_STATUS,
-                    STATUS_FAILED
-            );
-
-            values.put(
-                    COL_ERROR,
-                    limitError(error)
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    System.currentTimeMillis()
-            );
-
-            values.put(COL_LEASE, 0);
-
-            int changed = db.update(
-                    TABLE_JOBS,
-                    values,
-                    COL_ID + "=?",
-                    new String[]{
-                            String.valueOf(jobId)
-                    }
-            );
-
-            return changed == 1;
-        }
-    }
-
-    // -------------------------------------------------
     // RECOVER EXPIRED RUNNING JOBS
     // -------------------------------------------------
 
-    public int recoverExpiredRunningJobs()
-            throws Exception {
+    public int recoverExpiredRunningJobs() throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            long now =
-                    System.currentTimeMillis();
+            long now = System.currentTimeMillis();
 
-            ContentValues values =
-                    new ContentValues();
+            ContentValues values = new ContentValues();
 
-            values.put(
-                    COL_STATUS,
-                    STATUS_PENDING
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    now
-            );
-
-            values.put(
-                    COL_NEXT_ATTEMPT,
-                    now
-            );
-
+            values.put(COL_STATUS, STATUS_PENDING);
+            values.put(COL_UPDATED, now);
+            values.put(COL_NEXT_ATTEMPT, now);
             values.put(
                     COL_ERROR,
                     "Recovered after interrupted backup."
             );
-
             values.put(COL_LEASE, 0);
 
             return db.update(
@@ -826,27 +788,17 @@ public final class BackupQueueDatabase
     // MARK CLOUD UPLOADED
     // -------------------------------------------------
 
-    public boolean markCloudUploaded(
-            long jobId
-    ) throws Exception {
+    public boolean markCloudUploaded(long jobId) throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            ContentValues values =
-                    new ContentValues();
+            ContentValues values = new ContentValues();
 
-            values.put(
-                    COL_CLOUD_STATUS,
-                    CLOUD_UPLOADED
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    System.currentTimeMillis()
-            );
+            values.put(COL_CLOUD_STATUS, CLOUD_UPLOADED);
+            values.put(COL_UPDATED, System.currentTimeMillis());
+            values.putNull(COL_ERROR);
 
             return db.update(
                     TABLE_JOBS,
@@ -872,26 +824,13 @@ public final class BackupQueueDatabase
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getWritableDatabase();
+            SQLiteDatabase db = getWritableDatabase();
 
-            ContentValues values =
-                    new ContentValues();
+            ContentValues values = new ContentValues();
 
-            values.put(
-                    COL_CLOUD_STATUS,
-                    CLOUD_FAILED
-            );
-
-            values.put(
-                    COL_ERROR,
-                    limitError(error)
-            );
-
-            values.put(
-                    COL_UPDATED,
-                    System.currentTimeMillis()
-            );
+            values.put(COL_CLOUD_STATUS, CLOUD_FAILED);
+            values.put(COL_ERROR, limitError(error));
+            values.put(COL_UPDATED, System.currentTimeMillis());
 
             return db.update(
                     TABLE_JOBS,
@@ -910,40 +849,44 @@ public final class BackupQueueDatabase
     // GET JOB
     // -------------------------------------------------
 
-    public BackupJob getJob(
-            long jobId
-    ) throws Exception {
+    public BackupJob getJob(long jobId) throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getReadableDatabase();
+            SQLiteDatabase db = getReadableDatabase();
 
-            Cursor cursor = db.query(
-                    TABLE_JOBS,
-                    null,
-                    COL_ID + "=?",
-                    new String[]{
-                            String.valueOf(jobId)
-                    },
-                    null,
-                    null,
-                    null,
-                    "1"
-            );
+            return getJobFromDatabase(db, jobId);
+        }
+    }
 
-            try {
+    private BackupJob getJobFromDatabase(
+            SQLiteDatabase db,
+            long jobId
+    ) {
 
-                if (!cursor.moveToFirst()) {
-                    return null;
-                }
+        Cursor cursor = db.query(
+                TABLE_JOBS,
+                null,
+                COL_ID + "=?",
+                new String[]{
+                        String.valueOf(jobId)
+                },
+                null,
+                null,
+                null,
+                "1"
+        );
 
-                return readJob(cursor);
+        try {
 
-            } finally {
-
-                cursor.close();
+            if (!cursor.moveToFirst()) {
+                return null;
             }
+
+            return readJob(cursor);
+
+        } finally {
+            cursor.close();
         }
     }
 
@@ -951,17 +894,14 @@ public final class BackupQueueDatabase
     // GET JOB HISTORY
     // -------------------------------------------------
 
-    public List<BackupJob> getRecentJobs(
-            int limit
-    ) throws Exception {
+    public List<BackupJob> getRecentJobs(int limit)
+            throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getReadableDatabase();
+            SQLiteDatabase db = getReadableDatabase();
 
-            List<BackupJob> result =
-                    new ArrayList<>();
+            List<BackupJob> result = new ArrayList<>();
 
             Cursor cursor = db.query(
                     TABLE_JOBS,
@@ -979,14 +919,10 @@ public final class BackupQueueDatabase
             try {
 
                 while (cursor.moveToNext()) {
-
-                    result.add(
-                            readJob(cursor)
-                    );
+                    result.add(readJob(cursor));
                 }
 
             } finally {
-
                 cursor.close();
             }
 
@@ -998,22 +934,18 @@ public final class BackupQueueDatabase
     // PENDING COUNT
     // -------------------------------------------------
 
-    public int getPendingCount()
-            throws Exception {
+    public int getPendingCount() throws Exception {
 
         synchronized (databaseLock) {
 
-            SQLiteDatabase db =
-                    getReadableDatabase();
+            SQLiteDatabase db = getReadableDatabase();
 
             Cursor cursor = db.rawQuery(
                     "SELECT COUNT(*) FROM " +
                             TABLE_JOBS +
                             " WHERE " +
                             COL_STATUS + "=?",
-                    new String[]{
-                            STATUS_PENDING
-                    }
+                    new String[]{STATUS_PENDING}
             );
 
             try {
@@ -1025,7 +957,6 @@ public final class BackupQueueDatabase
                 return 0;
 
             } finally {
-
                 cursor.close();
             }
         }
@@ -1035,55 +966,42 @@ public final class BackupQueueDatabase
     // READ JOB FROM CURSOR
     // -------------------------------------------------
 
-    private BackupJob readJob(
-            Cursor cursor
-    ) {
+    private BackupJob readJob(Cursor cursor) {
 
         return new BackupJob(
                 cursor.getLong(
                         cursor.getColumnIndexOrThrow(COL_ID)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_REASON)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_STATUS)
                 ),
-
                 cursor.getInt(
                         cursor.getColumnIndexOrThrow(COL_ATTEMPTS)
                 ),
-
                 cursor.getLong(
                         cursor.getColumnIndexOrThrow(COL_CREATED)
                 ),
-
                 cursor.getLong(
                         cursor.getColumnIndexOrThrow(COL_UPDATED)
                 ),
-
                 cursor.getLong(
                         cursor.getColumnIndexOrThrow(COL_NEXT_ATTEMPT)
                 ),
-
                 cursor.getLong(
                         cursor.getColumnIndexOrThrow(COL_LEASE)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_ERROR)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_FILE)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_HASH)
                 ),
-
                 cursor.getString(
                         cursor.getColumnIndexOrThrow(COL_CLOUD_STATUS)
                 )
@@ -1094,9 +1012,7 @@ public final class BackupQueueDatabase
     // LIMIT ERROR TEXT
     // -------------------------------------------------
 
-    private String limitError(
-            String error
-    ) {
+    private String limitError(String error) {
 
         if (error == null) {
             return "Unknown error.";
@@ -1119,8 +1035,7 @@ public final class BackupQueueDatabase
 
             try {
 
-                SQLiteDatabase db =
-                        getReadableDatabase();
+                SQLiteDatabase db = getReadableDatabase();
 
                 Cursor cursor = db.rawQuery(
                         "PRAGMA quick_check",
@@ -1135,7 +1050,6 @@ public final class BackupQueueDatabase
                             );
 
                 } finally {
-
                     cursor.close();
                 }
 
