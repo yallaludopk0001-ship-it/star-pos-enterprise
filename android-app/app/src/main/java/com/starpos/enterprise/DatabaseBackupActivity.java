@@ -2,6 +2,7 @@
 package com.starpos.enterprise;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -25,6 +26,7 @@ import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 public class DatabaseBackupActivity extends Activity {
@@ -35,6 +37,7 @@ public class DatabaseBackupActivity extends Activity {
     private Button verifyButton;
     private Button connectDriveButton;
     private Button syncDriveButton;
+    private Button viewDriveBackupsButton;
 
     private ProductDatabaseHelper helper;
     private File backupFolder;
@@ -91,6 +94,12 @@ public class DatabaseBackupActivity extends Activity {
         syncDriveButton.setText("SYNC TO GOOGLE DRIVE");
         root.addView(syncDriveButton);
 
+        viewDriveBackupsButton = new Button(this);
+        viewDriveBackupsButton.setText(
+                "VIEW GOOGLE DRIVE BACKUPS"
+        );
+        root.addView(viewDriveBackupsButton);
+
         ScrollView scrollView = new ScrollView(this);
         scrollView.setFillViewport(true);
 
@@ -127,6 +136,10 @@ public class DatabaseBackupActivity extends Activity {
 
         syncDriveButton.setOnClickListener(
                 v -> syncToGoogleDrive()
+        );
+
+        viewDriveBackupsButton.setOnClickListener(
+                v -> loadGoogleDriveBackups()
         );
 
         updateDriveButton();
@@ -224,6 +237,200 @@ public class DatabaseBackupActivity extends Activity {
                 data
         );
     }
+
+    // GOOGLE DRIVE BACKUP LIST
+
+    private void loadGoogleDriveBackups() {
+
+        setButtons(false);
+
+        statusText.setText(
+                "Requesting Google Drive permission..."
+        );
+
+        driveAuthManager.requestDriveAccess(
+                new GoogleDriveAuthManager.AuthCallback() {
+
+                    @Override
+                    public void onSuccess(String accessToken) {
+
+                        statusText.setText(
+                                "Loading Google Drive backups..."
+                        );
+
+                        new Thread(() -> {
+
+                            try {
+
+                                List<DriveBackupInfo> backups =
+                                        DriveBackupListManager.getBackups(
+                                                accessToken
+                                        );
+
+                                runOnUiThread(() -> {
+
+                                    setButtons(true);
+
+                                    showGoogleDriveBackupDialog(
+                                            backups,
+                                            accessToken
+                                    );
+                                });
+
+                            } catch (Exception e) {
+
+                                String error = e.getMessage();
+
+                                runOnUiThread(() -> {
+
+                                    setButtons(true);
+
+                                    statusText.setText(
+                                            "GOOGLE DRIVE LIST FAILED\n\n" +
+                                            (error == null
+                                                    ? "Unknown error."
+                                                    : error)
+                                    );
+                                });
+                            }
+
+                        }).start();
+                    }
+
+                    @Override
+                    public void onFailure(String error) {
+
+                        setButtons(true);
+
+                        statusText.setText(
+                                "GOOGLE DRIVE AUTHORIZATION FAILED\n\n" +
+                                error
+                        );
+                    }
+                }
+        );
+    }
+
+    private void showGoogleDriveBackupDialog(
+            List<DriveBackupInfo> backups,
+            String accessToken
+    ) {
+
+        if (backups == null || backups.isEmpty()) {
+
+            statusText.setText(
+                    "NO GOOGLE DRIVE BACKUPS FOUND."
+            );
+
+            Toast.makeText(
+                    this,
+                    "No STAR POS backups found.",
+                    Toast.LENGTH_LONG
+            ).show();
+
+            return;
+        }
+
+        String[] names = new String[backups.size()];
+
+        for (int i = 0; i < backups.size(); i++) {
+
+            DriveBackupInfo backup = backups.get(i);
+
+            names[i] =
+                    backup.getFileName()
+                    + "\nModified: "
+                    + backup.getModifiedTime();
+        }
+
+        AlertDialog dialog =
+                new AlertDialog.Builder(this)
+                .setTitle("GOOGLE DRIVE BACKUPS")
+                .setItems(names, (d, which) -> {
+
+                    DriveBackupInfo selected =
+                            backups.get(which);
+
+                    downloadSelectedBackup(
+                            selected,
+                            accessToken
+                    );
+                })
+                .setNegativeButton("CANCEL", null)
+                .create();
+
+        dialog.show();
+    }
+
+    // DOWNLOAD AND VERIFY SELECTED BACKUP
+
+    private void downloadSelectedBackup(
+            DriveBackupInfo selected,
+            String accessToken
+    ) {
+
+        setButtons(false);
+
+        statusText.setText(
+                "Downloading selected backup...\n\n" +
+                selected.getFileName()
+        );
+
+        new Thread(() -> {
+
+            try {
+
+                File downloadedFile =
+                        DriveBackupRestorer.downloadAndVerify(
+                                getApplicationContext(),
+                                selected.getFileId(),
+                                accessToken
+                        );
+
+                runOnUiThread(() -> {
+
+                    setButtons(true);
+
+                    statusText.setText(
+                            "GOOGLE DRIVE BACKUP VERIFIED!\n\n" +
+                            "File: " + selected.getFileName() +
+                            "\n\n" +
+                            "Downloaded file:\n" +
+                            downloadedFile.getAbsolutePath() +
+                            "\n\n" +
+                            "SQLite Integrity Check: OK\n\n" +
+                            "Your current database has NOT been changed."
+                    );
+
+                    Toast.makeText(
+                            DatabaseBackupActivity.this,
+                            "Backup downloaded and verified!",
+                            Toast.LENGTH_LONG
+                    ).show();
+
+                });
+
+            } catch (Exception e) {
+
+                String error = e.getMessage();
+
+                runOnUiThread(() -> {
+
+                    setButtons(true);
+
+                    statusText.setText(
+                            "BACKUP DOWNLOAD OR VERIFICATION FAILED\n\n" +
+                            (error == null
+                                    ? "Unknown error."
+                                    : error)
+                    );
+                });
+            }
+
+        }).start();
+    }
+
+    // GOOGLE DRIVE UPLOAD
 
     private void syncToGoogleDrive() {
 
@@ -407,6 +614,8 @@ public class DatabaseBackupActivity extends Activity {
         });
     }
 
+    // CREATE LOCAL BACKUP
+
     private void createBackup() {
 
         setButtons(false);
@@ -507,6 +716,8 @@ public class DatabaseBackupActivity extends Activity {
             setButtons(true);
         }
     }
+
+    // VERIFY LOCAL BACKUPS
 
     private void verifyAllBackups() {
 
@@ -627,6 +838,8 @@ public class DatabaseBackupActivity extends Activity {
             setButtons(true);
         }
     }
+
+    // LOCAL BACKUP HISTORY
 
     private void showBackupList() {
 
@@ -769,9 +982,20 @@ public class DatabaseBackupActivity extends Activity {
 
     private void setButtons(boolean enabled) {
 
-    backupButton.setEnabled(enabled);
-    verifyButton.setEnabled(enabled);
-    connectDriveButton.setEnabled(enabled);
-    syncDriveButton.setEnabled(enabled);
-}
+        backupButton.setEnabled(enabled);
+        verifyButton.setEnabled(enabled);
+        connectDriveButton.setEnabled(enabled);
+        syncDriveButton.setEnabled(enabled);
+        viewDriveBackupsButton.setEnabled(enabled);
+    }
+
+    @Override
+    protected void onDestroy() {
+
+        if (helper != null) {
+            helper.close();
+        }
+
+        super.onDestroy();
+    }
 }
