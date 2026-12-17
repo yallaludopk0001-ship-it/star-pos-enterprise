@@ -204,12 +204,7 @@ public final class BackupQueueDatabase extends SQLiteOpenHelper {
             int oldVersion,
             int newVersion
     ) {
-
-        /*
-         * Existing queue data is never dropped.
-         * Add explicit ALTER TABLE migrations here
-         * if the database schema changes in future.
-         */
+        // Existing queue data is never dropped.
     }
 
     // -------------------------------------------------
@@ -927,6 +922,37 @@ public final class BackupQueueDatabase extends SQLiteOpenHelper {
             }
 
             return result;
+        }
+    }
+
+    // -------------------------------------------------
+    // GET NEXT PENDING ATTEMPT TIME
+    // -------------------------------------------------
+
+    public long getNextPendingAttemptAt() throws Exception {
+
+        synchronized (databaseLock) {
+
+            SQLiteDatabase db = getReadableDatabase();
+
+            Cursor cursor = db.rawQuery(
+                    "SELECT MIN(" + COL_NEXT_ATTEMPT + ") FROM " +
+                            TABLE_JOBS +
+                            " WHERE " + COL_STATUS + "=?",
+                    new String[]{STATUS_PENDING}
+            );
+
+            try {
+
+                if (cursor.moveToFirst() && !cursor.isNull(0)) {
+                    return cursor.getLong(0);
+                }
+
+                return -1L;
+
+            } finally {
+                cursor.close();
+            }
         }
     }
 
