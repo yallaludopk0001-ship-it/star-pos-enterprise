@@ -35,6 +35,17 @@ jobs:
           printf '%s' "$STARPOS_KEYSTORE_BASE64" | base64 --decode > app/starpos-release.jks
           test -s app/starpos-release.jks
 
+      - name: Get Release SHA-1
+        working-directory: android-app
+        env:
+          STARPOS_KEYSTORE_PASSWORD: ${{ secrets.STARPOS_KEYSTORE_PASSWORD }}
+        run: |
+          keytool -list -v \
+            -keystore app/starpos-release.jks \
+            -alias starpos \
+            -storepass "$STARPOS_KEYSTORE_PASSWORD" \
+            | grep -i "SHA1:"
+
       - name: Build Signed Release APK
         working-directory: android-app
         env:
@@ -46,4 +57,3 @@ jobs:
         with:
           name: STAR-POS-RELEASE-APK
           path: android-app/app/build/outputs/apk/release/*.apk
-
