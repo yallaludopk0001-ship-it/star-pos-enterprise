@@ -1,4 +1,3 @@
-
 package com.starpos.enterprise;
 
 import android.app.Activity;
