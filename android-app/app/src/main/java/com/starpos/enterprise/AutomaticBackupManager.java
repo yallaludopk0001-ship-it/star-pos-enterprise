@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -37,11 +38,12 @@ import java.util.concurrent.TimeUnit;
  * Features:
  * - Serialized backup execution
  * - Request coalescing
+ * - Exclusive database snapshot lock
  * - SQLite VACUUM INTO snapshots
  * - Integrity verification
  * - Schema verification
  * - SHA-256 checksum
- * - Metadata generation
+ * - Detailed metadata verification
  * - Temporary file handling
  * - Safe file promotion
  * - Callback delivery on main thread
@@ -69,6 +71,9 @@ public final class AutomaticBackupManager {
     private static final long DEBOUNCE_SECONDS = 3;
 
     private static final long MINIMUM_DATABASE_VERSION = 5;
+
+    private static final long MINIMUM_FREE_SPACE =
+            5L * 1024L * 1024L;
 
     private static final Object LOCK = new Object();
 
@@ -129,12 +134,10 @@ public final class AutomaticBackupManager {
     ) {
 
         if (context == null) {
-
             notifyFailure(
                     callback,
                     "Context دستیاب نہیں ہے۔"
             );
-
             return;
         }
 
@@ -183,18 +186,11 @@ public final class AutomaticBackupManager {
                     TimeUnit.SECONDS
             );
 
-            Log.i(
-                    TAG,
-                    "Backup scheduled."
-            );
+            Log.i(TAG, "Backup scheduled.");
 
         } catch (Exception e) {
 
-            Log.e(
-                    TAG,
-                    "Backup scheduling failed.",
-                    e
-            );
+            Log.e(TAG, "Backup scheduling failed.", e);
 
             List<BackupCallback> failedCallbacks =
                     new ArrayList<>(PENDING_CALLBACKS);
@@ -224,19 +220,26 @@ public final class AutomaticBackupManager {
             pendingTask = null;
 
             if (backupRunning) {
-
                 backupRequestedAgain = true;
-
                 return;
             }
 
             if (applicationContext == null) {
 
+                List<BackupCallback> failedCallbacks =
+                        new ArrayList<>(PENDING_CALLBACKS);
+
+                PENDING_CALLBACKS.clear();
+
+                notifyFailures(
+                        failedCallbacks,
+                        "Application Context دستیاب نہیں۔"
+                );
+
                 return;
             }
 
             backupRunning = true;
-
             backupRequestedAgain = false;
 
             context = applicationContext;
@@ -248,7 +251,6 @@ public final class AutomaticBackupManager {
         }
 
         File createdBackup = null;
-
         String failure = null;
 
         try {
@@ -261,35 +263,41 @@ public final class AutomaticBackupManager {
                             createdBackup.getAbsolutePath()
             );
 
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            failure = "Backup عمل درمیان میں روک دیا گیا۔";
+
+            Log.e(TAG, "Backup interrupted.", e);
+
         } catch (Exception e) {
 
             failure = safeMessage(e);
 
-            Log.e(
-                    TAG,
-                    "Backup failed.",
-                    e
-            );
+            Log.e(TAG, "Backup failed.", e);
+
+        } finally {
+
+            if (createdBackup != null) {
+
+                notifySuccess(
+                        currentCallbacks,
+                        createdBackup
+                );
+
+            } else {
+
+                notifyFailures(
+                        currentCallbacks,
+                        failure == null
+                                ? "Unknown backup error."
+                                : failure
+                );
+            }
+
+            finishBackup();
         }
-
-        if (createdBackup != null) {
-
-            notifySuccess(
-                    currentCallbacks,
-                    createdBackup
-            );
-
-        } else {
-
-            notifyFailures(
-                    currentCallbacks,
-                    failure == null
-                            ? "Unknown backup error."
-                            : failure
-            );
-        }
-
-        finishBackup();
     }
 
     // ---------------------------------------------------------
@@ -302,12 +310,11 @@ public final class AutomaticBackupManager {
 
         ProductDatabaseHelper helper = null;
 
+        DatabaseOperationLock.Guard snapshotGuard = null;
+
         File temporaryDatabase = null;
-
         File finalDatabase = null;
-
         File temporaryMetadata = null;
-
         File finalMetadata = null;
 
         boolean completed = false;
@@ -320,7 +327,6 @@ public final class AutomaticBackupManager {
             if (!backupDirectory.exists()) {
 
                 if (!backupDirectory.mkdirs()) {
-
                     throw new Exception(
                             "Backup directory نہیں بن سکی۔"
                     );
@@ -328,14 +334,12 @@ public final class AutomaticBackupManager {
             }
 
             if (!backupDirectory.isDirectory()) {
-
                 throw new Exception(
                         "Backup path ایک Directory نہیں ہے۔"
                 );
             }
 
             if (!backupDirectory.canWrite()) {
-
                 throw new Exception(
                         "Backup directory میں Write permission نہیں۔"
                 );
@@ -345,7 +349,7 @@ public final class AutomaticBackupManager {
                     backupDirectory.getUsableSpace();
 
             if (usableSpace > 0 &&
-                    usableSpace < 5L * 1024L * 1024L) {
+                    usableSpace < MINIMUM_FREE_SPACE) {
 
                 throw new Exception(
                         "Storage میں 5 MB سے کم جگہ باقی ہے۔"
@@ -385,8 +389,19 @@ public final class AutomaticBackupManager {
                 );
             }
 
-            helper =
-                    new ProductDatabaseHelper(context);
+            /*
+             * IMPORTANT:
+             * Acquire exclusive snapshot lock before opening
+             * the main database for backup.
+             *
+             * Database writes using DatabaseOperationLock
+             * must wait until this snapshot is completed.
+             */
+
+            snapshotGuard =
+                    DatabaseOperationLock.acquireBackupSnapshot();
+
+            helper = new ProductDatabaseHelper(context);
 
             SQLiteDatabase sourceDatabase =
                     helper.getWritableDatabase();
@@ -418,7 +433,7 @@ public final class AutomaticBackupManager {
 
             /*
              * VACUUM INTO creates a consistent SQLite snapshot.
-             * The original database is never overwritten.
+             * Original database is never overwritten.
              */
 
             sourceDatabase.execSQL(
@@ -460,12 +475,13 @@ public final class AutomaticBackupManager {
 
             verifyMetadata(
                     temporaryMetadata,
+                    temporaryDatabase,
+                    sourceVersion,
                     sha256
             );
 
             /*
-             * Promote the verified temporary database.
-             * Both files are in the same directory.
+             * Promote verified temporary files.
              */
 
             moveFileSafely(
@@ -479,7 +495,7 @@ public final class AutomaticBackupManager {
             );
 
             /*
-             * Verify the final database again.
+             * Verify final database after promotion.
              */
 
             verifyBackupDatabase(
@@ -499,6 +515,8 @@ public final class AutomaticBackupManager {
 
             verifyMetadata(
                     finalMetadata,
+                    finalDatabase,
+                    sourceVersion,
                     finalHash
             );
 
@@ -508,46 +526,56 @@ public final class AutomaticBackupManager {
 
         } finally {
 
-            if (helper != null) {
+            /*
+             * Close database helper before releasing
+             * exclusive snapshot lock.
+             */
 
-                try {
+            try {
 
+                if (helper != null) {
                     helper.close();
+                }
 
-                } catch (Exception e) {
+            } catch (Exception e) {
 
-                    Log.e(
-                            TAG,
-                            "Database helper close failed.",
-                            e
-                    );
+                Log.e(
+                        TAG,
+                        "Database helper close failed.",
+                        e
+                );
+
+            } finally {
+
+                if (snapshotGuard != null) {
+
+                    try {
+                        snapshotGuard.close();
+
+                    } catch (Exception e) {
+
+                        Log.e(
+                                TAG,
+                                "Snapshot lock release failed.",
+                                e
+                        );
+                    }
                 }
             }
 
             /*
-             * Only incomplete temporary or partial output
-             * belonging to this operation is cleaned up.
+             * Remove only incomplete files belonging
+             * to this backup operation.
              *
-             * Existing successful backups are never deleted.
+             * Successful backups are never deleted.
              */
 
             if (!completed) {
 
-                deleteTemporaryFile(
-                        temporaryDatabase
-                );
-
-                deleteTemporaryFile(
-                        temporaryMetadata
-                );
-
-                deleteTemporaryFile(
-                        finalDatabase
-                );
-
-                deleteTemporaryFile(
-                        finalMetadata
-                );
+                deleteTemporaryFile(temporaryDatabase);
+                deleteTemporaryFile(temporaryMetadata);
+                deleteTemporaryFile(finalDatabase);
+                deleteTemporaryFile(finalMetadata);
             }
         }
     }
@@ -560,13 +588,18 @@ public final class AutomaticBackupManager {
             Context context
     ) throws Exception {
 
+        if (context == null) {
+            throw new Exception(
+                    "Context دستیاب نہیں ہے۔"
+            );
+        }
+
         File documentsDirectory =
                 context.getExternalFilesDir(
                         android.os.Environment.DIRECTORY_DOCUMENTS
                 );
 
         if (documentsDirectory == null) {
-
             throw new Exception(
                     "App Documents storage دستیاب نہیں۔"
             );
@@ -620,7 +653,6 @@ public final class AutomaticBackupManager {
             );
 
             if (!cursor.moveToFirst()) {
-
                 throw new Exception(
                         "Database version پڑھا نہیں جا سکا۔"
                 );
@@ -699,7 +731,6 @@ public final class AutomaticBackupManager {
             );
 
             if (!cursor.moveToFirst()) {
-
                 throw new Exception(
                         "SQLite integrity check کا نتیجہ نہیں ملا۔"
                 );
@@ -849,48 +880,57 @@ public final class AutomaticBackupManager {
             String sha256
     ) throws Exception {
 
-        try (BufferedWriter writer =
-                     new BufferedWriter(
-                             new OutputStreamWriter(
-                                     new FileOutputStream(metadataFile),
-                                     StandardCharsets.UTF_8
-                             )
-                     )) {
+        if (metadataFile == null ||
+                databaseFile == null) {
 
-            writer.write("format=STAR_POS_BACKUP_V1");
-            writer.newLine();
-
-            writer.write(
-                    "database=" +
-                            databaseFile.getName()
+            throw new Exception(
+                    "Metadata کے لیے فائل دستیاب نہیں۔"
             );
-            writer.newLine();
+        }
 
-            writer.write(
-                    "database_version=" +
-                            databaseVersion
+        Properties properties = new Properties();
+
+        properties.setProperty(
+                "format",
+                "STAR_POS_BACKUP_V1"
+        );
+
+        properties.setProperty(
+                "database",
+                databaseFile.getName()
+        );
+
+        properties.setProperty(
+                "database_version",
+                String.valueOf(databaseVersion)
+        );
+
+        properties.setProperty(
+                "created_at",
+                String.valueOf(System.currentTimeMillis())
+        );
+
+        properties.setProperty(
+                "file_size",
+                String.valueOf(databaseFile.length())
+        );
+
+        properties.setProperty(
+                "sha256",
+                sha256
+        );
+
+        try (FileOutputStream output =
+                     new FileOutputStream(metadataFile)) {
+
+            properties.store(
+                    output,
+                    "STAR POS Backup Metadata"
             );
-            writer.newLine();
 
-            writer.write(
-                    "created_at=" +
-                            System.currentTimeMillis()
-            );
-            writer.newLine();
+            output.flush();
 
-            writer.write(
-                    "file_size=" +
-                            databaseFile.length()
-            );
-            writer.newLine();
-
-            writer.write(
-                    "sha256=" +
-                            sha256
-            );
-            writer.newLine();
-
-            writer.flush();
+            output.getFD().sync();
         }
 
         if (!metadataFile.exists() ||
@@ -908,11 +948,14 @@ public final class AutomaticBackupManager {
 
     private static void verifyMetadata(
             File metadataFile,
+            File databaseFile,
+            int expectedVersion,
             String expectedHash
     ) throws Exception {
 
         if (metadataFile == null ||
                 !metadataFile.exists() ||
+                !metadataFile.isFile() ||
                 metadataFile.length() <= 0) {
 
             throw new Exception(
@@ -920,54 +963,102 @@ public final class AutomaticBackupManager {
             );
         }
 
-        String content =
-                readTextFile(metadataFile);
+        if (databaseFile == null ||
+                !databaseFile.exists() ||
+                !databaseFile.isFile()) {
 
-        if (!content.contains(
-                "format=STAR_POS_BACKUP_V1")) {
+            throw new Exception(
+                    "Metadata کے ساتھ Database فائل موجود نہیں۔"
+            );
+        }
 
+        Properties properties = new Properties();
+
+        try (FileInputStream input =
+                     new FileInputStream(metadataFile)) {
+
+            properties.load(input);
+        }
+
+        String format =
+                properties.getProperty("format", "");
+
+        String databaseName =
+                properties.getProperty("database", "");
+
+        String versionText =
+                properties.getProperty("database_version", "");
+
+        String createdAtText =
+                properties.getProperty("created_at", "");
+
+        String fileSizeText =
+                properties.getProperty("file_size", "");
+
+        String storedHash =
+                properties.getProperty("sha256", "");
+
+        if (!"STAR_POS_BACKUP_V1".equals(format)) {
             throw new Exception(
                     "Backup metadata format درست نہیں۔"
             );
         }
 
-        if (!content.contains(
-                "sha256=" + expectedHash)) {
+        if (!databaseFile.getName().equals(databaseName)) {
+            throw new Exception(
+                    "Metadata میں Database filename درست نہیں۔"
+            );
+        }
 
+        int storedVersion;
+        long createdAt;
+        long storedSize;
+
+        try {
+
+            storedVersion = Integer.parseInt(versionText);
+            createdAt = Long.parseLong(createdAtText);
+            storedSize = Long.parseLong(fileSizeText);
+
+        } catch (NumberFormatException e) {
+
+            throw new Exception(
+                    "Backup metadata میں عددی معلومات درست نہیں۔",
+                    e
+            );
+        }
+
+        if (storedVersion != expectedVersion) {
+            throw new Exception(
+                    "Metadata Database Version match نہیں ہوا۔"
+            );
+        }
+
+        if (createdAt <= 0) {
+            throw new Exception(
+                    "Metadata creation time درست نہیں۔"
+            );
+        }
+
+        if (storedSize != databaseFile.length()) {
+            throw new Exception(
+                    "Metadata file size match نہیں ہوا۔"
+            );
+        }
+
+        if (storedHash == null ||
+                !storedHash.matches("[0-9a-fA-F]{64}")) {
+
+            throw new Exception(
+                    "Metadata SHA-256 format درست نہیں۔"
+            );
+        }
+
+        if (!storedHash.equalsIgnoreCase(expectedHash)) {
             throw new Exception(
                     "Backup metadata hash match نہیں ہوا۔"
             );
         }
-    }
-
-    private static String readTextFile(
-            File file
-    ) throws Exception {
-
-        StringBuilder result =
-                new StringBuilder();
-
-        byte[] buffer = new byte[4096];
-
-        try (FileInputStream input =
-                     new FileInputStream(file)) {
-
-            int count;
-
-            while ((count = input.read(buffer)) != -1) {
-
-                result.append(
-                        new String(
-                                buffer,
-                                0,
-                                count,
-                                StandardCharsets.UTF_8
-                        )
-                );
-            }
-        }
-
-        return result.toString();
     }
 
     // ---------------------------------------------------------
@@ -980,7 +1071,8 @@ public final class AutomaticBackupManager {
     ) throws Exception {
 
         if (source == null ||
-                !source.exists()) {
+                !source.exists() ||
+                !source.isFile()) {
 
             throw new Exception(
                     "Move کرنے کے لیے source file موجود نہیں۔"
@@ -1039,7 +1131,6 @@ public final class AutomaticBackupManager {
 
         if (file == null ||
                 !file.exists()) {
-
             return;
         }
 
@@ -1103,7 +1194,6 @@ public final class AutomaticBackupManager {
 
         if (callbacks == null ||
                 callbacks.isEmpty()) {
-
             return;
         }
 
@@ -1168,7 +1258,6 @@ public final class AutomaticBackupManager {
 
         if (callbacks == null ||
                 callbacks.isEmpty()) {
-
             return;
         }
 
@@ -1219,5 +1308,4 @@ public final class AutomaticBackupManager {
 
         return message;
     }
-
 }
