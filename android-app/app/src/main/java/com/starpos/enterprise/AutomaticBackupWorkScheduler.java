@@ -18,7 +18,8 @@ import java.util.concurrent.TimeUnit;
 
 public final class AutomaticBackupWorkScheduler {
 
-    private static final String TAG = "STAR_BACKUP_SCHEDULER";
+    private static final String TAG =
+            "STAR_BACKUP_SCHEDULER";
 
     private static final String WORK_NAME =
             "STAR_POS_AUTO_BACKUP";
@@ -26,64 +27,136 @@ public final class AutomaticBackupWorkScheduler {
     private static final String RECOVERY_WORK_NAME =
             "STAR_POS_BACKUP_RECOVERY";
 
-    private static final long INITIAL_DELAY_SECONDS = 3;
+    private static final String BACKUP_TAG =
+            "STAR_POS_LOCAL_BACKUP";
 
-    private static final long RETRY_DELAY_SECONDS = 30;
+    private static final String RECOVERY_TAG =
+            "STAR_POS_BACKUP_RECOVERY";
 
-    private static final long RECOVERY_INTERVAL_MINUTES = 15;
+    private static final long INITIAL_DELAY_SECONDS = 3L;
+
+    private static final long RETRY_DELAY_SECONDS = 30L;
+
+    private static final long RECOVERY_INTERVAL_MINUTES = 15L;
+
+    private static final long MAX_SCHEDULER_DELAY_MILLIS =
+            TimeUnit.DAYS.toMillis(30);
 
     private AutomaticBackupWorkScheduler() {
         // Utility class
     }
 
     // -------------------------------------------------
+    // COMMON CONSTRAINTS
+    // -------------------------------------------------
+
+    private static Constraints createConstraints() {
+
+        return new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
+                .setRequiresBatteryNotLow(false)
+                .setRequiresCharging(false)
+                .build();
+    }
+
+    // -------------------------------------------------
+    // GET NEXT BACKUP DELAY
+    // -------------------------------------------------
+
+    private static long getNextBackupDelayMillis(
+            Context context
+    ) {
+
+        long defaultDelay = TimeUnit.SECONDS.toMillis(
+                INITIAL_DELAY_SECONDS
+        );
+
+        try {
+
+            BackupQueueDatabase queue =
+                    BackupQueueDatabase.getInstance(context);
+
+            long nextAttemptAt =
+                    queue.getNextPendingAttemptAt();
+
+            if (nextAttemptAt < 0) {
+                return defaultDelay;
+            }
+
+            long now = System.currentTimeMillis();
+
+            long remaining;
+
+            if (nextAttemptAt <= now) {
+                remaining = 0L;
+            } else {
+                remaining = nextAttemptAt - now;
+            }
+
+            remaining = Math.min(
+                    remaining,
+                    MAX_SCHEDULER_DELAY_MILLIS
+            );
+
+            return Math.max(defaultDelay, remaining);
+
+        } catch (Exception e) {
+
+            Log.e(
+                    TAG,
+                    "Could not read next backup attempt time.",
+                    e
+            );
+
+            return defaultDelay;
+        }
+    }
+
+    // -------------------------------------------------
     // SCHEDULE BACKUP
     // -------------------------------------------------
 
-    public static void schedule(@NonNull Context context) {
+    public static void schedule(
+            @NonNull Context context
+    ) {
 
-        Context appContext = context.getApplicationContext();
+        Context appContext =
+                context.getApplicationContext();
 
         try {
 
             WorkManager workManager =
                     WorkManager.getInstance(appContext);
 
-            // Ensure periodic recovery is registered.
-
             scheduleRecoveryInternal(workManager);
 
-            // No network required for local database backup.
-
-            Constraints constraints = new Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
-                    .setRequiresBatteryNotLow(false)
-                    .setRequiresCharging(false)
-                    .build();
+            long delayMillis =
+                    getNextBackupDelayMillis(appContext);
 
             OneTimeWorkRequest backupRequest =
                     new OneTimeWorkRequest.Builder(
                             AutomaticBackupWorker.class
                     )
                     .setInitialDelay(
-                            INITIAL_DELAY_SECONDS,
-                            TimeUnit.SECONDS
+                            delayMillis,
+                            TimeUnit.MILLISECONDS
                     )
-                    .setConstraints(constraints)
+                    .setConstraints(createConstraints())
                     .setBackoffCriteria(
                             BackoffPolicy.EXPONENTIAL,
                             RETRY_DELAY_SECONDS,
                             TimeUnit.SECONDS
                     )
                     .addTag(TAG)
-                    .addTag("STAR_POS_LOCAL_BACKUP")
+                    .addTag(BACKUP_TAG)
                     .build();
 
             /*
              * APPEND_OR_REPLACE:
-             * - Does not cancel a running worker.
-             * - Adds new work after the existing unique chain.
-             * - Replaces a failed/cancelled chain safely.
+             *
+             * Existing running work is not deliberately cancelled.
+             * New work is appended to the unique work chain.
+             * A failed or cancelled chain can be replaced.
              */
 
             workManager.enqueueUniqueWork(
@@ -94,7 +167,8 @@ public final class AutomaticBackupWorkScheduler {
 
             Log.i(
                     TAG,
-                    "Backup work successfully scheduled."
+                    "Automatic backup scheduled. Delay ms: "
+                            + delayMillis
             );
 
         } catch (Exception e) {
@@ -104,6 +178,61 @@ public final class AutomaticBackupWorkScheduler {
                     "Could not schedule automatic backup.",
                     e
             );
+        }
+    }
+
+    // -------------------------------------------------
+    // SCHEDULE NEXT PENDING BACKUP
+    // -------------------------------------------------
+
+    /*
+     * Worker should call this after finishing a job.
+     *
+     * It schedules another worker only when pending jobs exist.
+     * The next attempt time is read from BackupQueueDatabase.
+     */
+
+    public static void scheduleNext(
+            @NonNull Context context
+    ) {
+
+        Context appContext =
+                context.getApplicationContext();
+
+        try {
+
+            BackupQueueDatabase queue =
+                    BackupQueueDatabase.getInstance(appContext);
+
+            int pendingCount =
+                    queue.getPendingCount();
+
+            if (pendingCount <= 0) {
+
+                Log.i(
+                        TAG,
+                        "No pending backup jobs. No follow-up scheduled."
+                );
+
+                return;
+            }
+
+            Log.i(
+                    TAG,
+                    "Pending backup jobs found: " + pendingCount
+            );
+
+            schedule(appContext);
+
+        } catch (Exception e) {
+
+            Log.e(
+                    TAG,
+                    "Could not schedule next pending backup.",
+                    e
+            );
+
+            // Periodic recovery remains available.
         }
     }
 
@@ -134,15 +263,13 @@ public final class AutomaticBackupWorkScheduler {
         }
     }
 
+    // -------------------------------------------------
+    // INTERNAL PERIODIC RECOVERY
+    // -------------------------------------------------
+
     private static void scheduleRecoveryInternal(
             WorkManager workManager
     ) {
-
-        Constraints constraints = new Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
-                .setRequiresBatteryNotLow(false)
-                .setRequiresCharging(false)
-                .build();
 
         PeriodicWorkRequest recoveryRequest =
                 new PeriodicWorkRequest.Builder(
@@ -150,18 +277,19 @@ public final class AutomaticBackupWorkScheduler {
                         RECOVERY_INTERVAL_MINUTES,
                         TimeUnit.MINUTES
                 )
-                .setConstraints(constraints)
+                .setConstraints(createConstraints())
                 .setBackoffCriteria(
                         BackoffPolicy.EXPONENTIAL,
                         RETRY_DELAY_SECONDS,
                         TimeUnit.SECONDS
                 )
                 .addTag(TAG)
-                .addTag("STAR_POS_BACKUP_RECOVERY")
+                .addTag(RECOVERY_TAG)
                 .build();
 
         /*
-         * KEEP prevents duplicate periodic recovery workers.
+         * KEEP:
+         * Prevents duplicate periodic recovery requests.
          */
 
         workManager.enqueueUniquePeriodicWork(
@@ -172,7 +300,7 @@ public final class AutomaticBackupWorkScheduler {
 
         Log.i(
                 TAG,
-                "Periodic backup recovery registered."
+                "Periodic recovery registered."
         );
     }
 
@@ -199,7 +327,7 @@ public final class AutomaticBackupWorkScheduler {
 
             Log.w(
                     TAG,
-                    "Scheduled backup work cancellation requested."
+                    "Backup work cancellation requested."
             );
 
         } catch (Exception e) {
