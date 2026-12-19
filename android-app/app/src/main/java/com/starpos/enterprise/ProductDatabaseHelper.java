@@ -18,8 +18,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-
-    // Version 7: Supplier fields upgrade
     private static final int DB_VERSION = 7;
 
     private final Context appContext;
@@ -144,7 +142,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             addProductColumnIfMissing(db, "barcode_type", "TEXT DEFAULT 'CODE128'");
         }
 
-        // Version 7: New supplier information fields
         if (oldVersion < 7) {
             createSupplierTable(db);
 
@@ -158,6 +155,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createSalesTables(db);
         createPurchaseTables(db);
         createCustomerTables(db);
+
+        updateProductCounterFromExistingProducts(db);
     }
 
     private void addProductColumnIfMissing(
@@ -212,25 +211,42 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         return false;
     }
 
+    // =====================================================
+    // PRODUCT COUNTER MIGRATION FIX
+    // =====================================================
+
     private void updateProductCounterFromExistingProducts(SQLiteDatabase db) {
 
         Cursor cursor = null;
         int maximum = 0;
 
         try {
+            if (!hasColumn(db, "products", "sku")) {
+                return;
+            }
+
             cursor = db.rawQuery(
                 "SELECT sku FROM products WHERE sku LIKE 'PRD-%'",
                 null
             );
 
             while (cursor.moveToNext()) {
+
                 String sku = cursor.getString(0);
+
+                if (sku == null || sku.length() <= 4) {
+                    continue;
+                }
 
                 try {
                     int number = Integer.parseInt(sku.substring(4));
-                    maximum = Math.max(maximum, number);
-                } catch (Exception ignored) {
-                    // Ignore manually entered codes.
+
+                    if (number > maximum) {
+                        maximum = number;
+                    }
+
+                } catch (NumberFormatException ignored) {
+                    // Ignore manually entered invalid codes.
                 }
             }
 
@@ -243,12 +259,17 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         ContentValues values = new ContentValues();
         values.put("next_number", maximum + 1);
 
-        db.insertWithOnConflict(
+        int updated = db.update(
             "product_code_counter",
-            null,
             values,
-            SQLiteDatabase.CONFLICT_REPLACE
+            "id = ?",
+            new String[]{"1"}
         );
+
+        if (updated == 0) {
+            values.put("id", 1);
+            db.insertOrThrow("product_code_counter", null, values);
+        }
     }
 
     // =====================================================
@@ -468,8 +489,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // PRODUCT CODE GENERATION
     // =====================================================
 
-    // This method only PREVIEWS the next code.
-    // It does not consume or increment the counter.
     public synchronized String getNextProductCode() {
 
         SQLiteDatabase db = getReadableDatabase();
@@ -493,7 +512,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         }
     }
 
-    // This method consumes the next code inside an active transaction.
     private String getNextProductCodeInsideTransaction(SQLiteDatabase db) {
 
         int number = 1;
@@ -509,6 +527,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             }
         } finally {
             cursor.close();
+        }
+
+        if (number <= 0 || number == Integer.MAX_VALUE) {
+            throw new IllegalStateException("Product code limit reached");
         }
 
         ContentValues values = new ContentValues();
@@ -546,7 +568,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     // =====================================================
     // ADD PRODUCT - AUTOMATIC CODE
-    // Returns the generated SKU String for ProductActivity.
     // =====================================================
 
     public synchronized String addProductAuto(
@@ -624,26 +645,58 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             return -1;
         }
 
-        ContentValues values = new ContentValues();
-        values.put("sku", sku.trim());
-        values.put("name", name.trim());
-        values.put("purchase_price", purchasePrice);
-        values.put("sale_price", salePrice);
-        values.put("quantity", quantity);
-        values.put("min_stock", minStock);
-        values.put("pack_size", 1);
-        values.put("retail_price", salePrice);
-        values.put("tax_mode", "EXCLUDED");
-        values.put("item_type", "STANDARD");
-        values.put("barcode_type", "CODE128");
+        sku = sku.trim();
 
-        long id;
+        SQLiteDatabase db = getWritableDatabase();
+        long id = -1;
+
+        db.beginTransaction();
 
         try {
-            id = executeInsert("products", values);
+
+            ContentValues values = new ContentValues();
+            values.put("sku", sku);
+            values.put("name", name.trim());
+            values.put("purchase_price", purchasePrice);
+            values.put("sale_price", salePrice);
+            values.put("quantity", quantity);
+            values.put("min_stock", minStock);
+            values.put("pack_size", 1);
+            values.put("retail_price", salePrice);
+            values.put("tax_mode", "EXCLUDED");
+            values.put("item_type", "STANDARD");
+            values.put("barcode_type", "CODE128");
+
+            id = db.insertOrThrow("products", null, values);
+
+            if (sku.matches("PRD-[0-9]+")) {
+
+                try {
+                    long manualNumber = Long.parseLong(sku.substring(4));
+
+                    if (manualNumber >= 0 && manualNumber < Integer.MAX_VALUE) {
+
+                        db.execSQL(
+                            "UPDATE product_code_counter " +
+                            "SET next_number = MAX(next_number, ?) " +
+                            "WHERE id = 1",
+                            new Object[]{manualNumber + 1}
+                        );
+                    }
+
+                } catch (NumberFormatException ignored) {
+                    // Keep the manually entered SKU.
+                }
+            }
+
+            db.setTransactionSuccessful();
+
         } catch (Exception e) {
             Log.e(TAG, "Manual product insertion failed", e);
-            return -1;
+            id = -1;
+
+        } finally {
+            db.endTransaction();
         }
 
         if (id > 0) {
@@ -968,7 +1021,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // ADD SUPPLIER
     // =====================================================
 
-    // Old method retained for compatibility.
     public synchronized long addSupplier(
         String name,
         String phone,
@@ -981,7 +1033,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
-    // New method used by SupplierActivity.
     public synchronized long addSupplier(
         String name,
         String phone,
@@ -1037,20 +1088,48 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         return id;
     }
 
-    // Old method retained for compatibility.
+    // Old method: update only the supplied fields.
+    // It does not erase WhatsApp, email, city or notes.
+
     public synchronized int updateSupplier(
         int id,
         String name,
         String phone,
         String address
     ) {
-        return updateSupplier(
-            id, name, phone, null, null,
-            address, null, null
-        );
+
+        if (id <= 0 || name == null || name.trim().isEmpty()) {
+            return 0;
+        }
+
+        ContentValues values = new ContentValues();
+        values.put("name", name.trim());
+        values.put("phone", phone);
+        values.put("address", address);
+
+        int result;
+
+        try {
+            result = getWritableDatabase().update(
+                "suppliers",
+                values,
+                "id = ?",
+                new String[]{String.valueOf(id)}
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Legacy supplier update failed", e);
+            return 0;
+        }
+
+        if (result > 0) {
+            requestAutomaticBackup();
+        }
+
+        return result;
     }
 
     // New method used by SupplierActivity.
+
     public synchronized int updateSupplier(
         int id,
         String name,
@@ -1180,6 +1259,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             }
         } finally {
             cursor.close();
+        }
+
+        if (number <= 0 || number == Integer.MAX_VALUE) {
+            throw new IllegalStateException("Purchase number limit reached");
         }
 
         ContentValues values = new ContentValues();
@@ -1404,12 +1487,16 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 ContentValues supplierValues = new ContentValues();
                 supplierValues.put("current_balance", newBalance);
 
-                db.update(
+                int supplierUpdated = db.update(
                     "suppliers",
                     supplierValues,
                     "id = ?",
                     new String[]{String.valueOf(supplierId)}
                 );
+
+                if (supplierUpdated != 1) {
+                    throw new IllegalStateException("Supplier balance update failed");
+                }
             }
 
             result.success = true;
@@ -1448,7 +1535,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
-    // long version used by PurchaseActivity
     public Cursor getPurchaseItems(long purchaseId) {
         return getReadableDatabase().rawQuery(
             "SELECT * FROM purchase_items WHERE purchase_id = ?",
@@ -1456,7 +1542,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
     }
 
-    // int overload retained for compatibility
     public Cursor getPurchaseItems(int purchaseId) {
         return getPurchaseItems((long) purchaseId);
     }
@@ -1581,12 +1666,19 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         values.put("phone", phone);
         values.put("address", address);
 
-        int result = getWritableDatabase().update(
-            "customers",
-            values,
-            "id = ?",
-            new String[]{String.valueOf(id)}
-        );
+        int result;
+
+        try {
+            result = getWritableDatabase().update(
+                "customers",
+                values,
+                "id = ?",
+                new String[]{String.valueOf(id)}
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Customer update failed", e);
+            return 0;
+        }
 
         if (result > 0) {
             requestAutomaticBackup();
@@ -1858,6 +1950,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             }
         } finally {
             cursor.close();
+        }
+
+        if (number <= 0 || number == Integer.MAX_VALUE) {
+            throw new IllegalStateException("Invoice number limit reached");
         }
 
         ContentValues values = new ContentValues();
