@@ -239,11 +239,6 @@ public final class AutomaticBackupManager {
 
             request.cancelled = true;
 
-            /*
-             * Pending request has not started yet.
-             * Remove it without starting unnecessary backup.
-             */
-
             if (request.batch == null) {
 
                 PENDING_REQUESTS.remove(request);
@@ -264,12 +259,6 @@ public final class AutomaticBackupManager {
 
                 return;
             }
-
-            /*
-             * Active batch:
-             * Cancel the actual operation only when
-             * every request in this batch is cancelled.
-             */
 
             if (request.batch.isCancellationRequested()) {
 
@@ -385,10 +374,8 @@ public final class AutomaticBackupManager {
             for (BackupRequest request : currentRequests) {
 
                 if (!request.cancelled) {
-
                     activeRequests.add(request);
                 } else {
-
                     request.finished = true;
                 }
             }
@@ -653,10 +640,6 @@ public final class AutomaticBackupManager {
 
             checkCancellation(batch);
 
-            /*
-             * Exclusive database snapshot lock.
-             */
-
             snapshotGuard =
                     DatabaseOperationLock.acquireBackupSnapshot();
 
@@ -693,12 +676,6 @@ public final class AutomaticBackupManager {
             String destinationPath =
                     temporaryDatabase.getAbsolutePath()
                             .replace("'", "''");
-
-            /*
-             * SQLite VACUUM INTO is a native operation.
-             * It is not forcibly interrupted.
-             * Cancellation is checked immediately afterward.
-             */
 
             sourceDatabase.execSQL(
                     "VACUUM INTO '" +
@@ -739,8 +716,15 @@ public final class AutomaticBackupManager {
                 );
             }
 
+            /*
+             * IMPORTANT FIX:
+             * Metadata میں عارضی فائل کا نام نہیں،
+             * آخری .db فائل کا نام محفوظ ہوگا۔
+             */
+
             writeMetadata(
                     temporaryMetadata,
+                    finalDatabase.getName(),
                     temporaryDatabase,
                     sourceVersion,
                     sha256
@@ -751,15 +735,12 @@ public final class AutomaticBackupManager {
             verifyMetadata(
                     temporaryMetadata,
                     temporaryDatabase,
+                    finalDatabase.getName(),
                     sourceVersion,
                     sha256
             );
 
             checkCancellation(batch);
-
-            /*
-             * Promote verified temporary files.
-             */
 
             moveFileSafely(
                     temporaryDatabase,
@@ -800,6 +781,7 @@ public final class AutomaticBackupManager {
             verifyMetadata(
                     finalMetadata,
                     finalDatabase,
+                    finalDatabase.getName(),
                     sourceVersion,
                     finalHash
             );
@@ -811,10 +793,6 @@ public final class AutomaticBackupManager {
             return finalDatabase;
 
         } finally {
-
-            /*
-             * Close helper before releasing snapshot lock.
-             */
 
             try {
 
@@ -848,11 +826,6 @@ public final class AutomaticBackupManager {
                     }
                 }
             }
-
-            /*
-             * Delete only files belonging to this
-             * incomplete operation.
-             */
 
             if (!completed) {
 
@@ -1182,13 +1155,15 @@ public final class AutomaticBackupManager {
 
     private static void writeMetadata(
             File metadataFile,
+            String finalDatabaseName,
             File databaseFile,
             int databaseVersion,
             String sha256
     ) throws Exception {
 
         if (metadataFile == null ||
-                databaseFile == null) {
+                databaseFile == null ||
+                finalDatabaseName == null) {
 
             throw new Exception(
                     "Metadata کے لیے فائل دستیاب نہیں۔"
@@ -1204,7 +1179,7 @@ public final class AutomaticBackupManager {
 
         properties.setProperty(
                 "database",
-                databaseFile.getName()
+                finalDatabaseName
         );
 
         properties.setProperty(
@@ -1256,6 +1231,7 @@ public final class AutomaticBackupManager {
     private static void verifyMetadata(
             File metadataFile,
             File databaseFile,
+            String expectedDatabaseName,
             int expectedVersion,
             String expectedHash
     ) throws Exception {
@@ -1312,7 +1288,14 @@ public final class AutomaticBackupManager {
             );
         }
 
-        if (!databaseFile.getName().equals(databaseName)) {
+        /*
+         * Compare against the expected FINAL filename.
+         * During temporary verification, the database
+         * itself still has a .db.tmp filename.
+         */
+
+        if (expectedDatabaseName == null ||
+                !expectedDatabaseName.equals(databaseName)) {
 
             throw new Exception(
                     "Metadata میں Database filename درست نہیں۔"
