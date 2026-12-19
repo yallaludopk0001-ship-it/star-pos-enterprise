@@ -23,7 +23,6 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +45,9 @@ public class DatabaseBackupActivity extends Activity {
     private static final String UPLOADED_PREFIX =
             "uploaded_";
 
+    private static final String AUTO_BACKUP_WORK_NAME =
+            "STAR_POS_AUTO_BACKUP";
+
     private static final String[] REQUIRED_TABLES = {
             "products",
             "product_code_counter",
@@ -67,6 +69,7 @@ public class DatabaseBackupActivity extends Activity {
     private Button connectDriveButton;
     private Button syncDriveButton;
     private Button viewDriveBackupsButton;
+    private Button diagnosticButton;
 
     private ProductDatabaseHelper helper;
 
@@ -156,6 +159,14 @@ public class DatabaseBackupActivity extends Activity {
         );
         root.addView(viewDriveBackupsButton);
 
+        // Automatic backup diagnostic button.
+
+        diagnosticButton = new Button(this);
+        diagnosticButton.setText(
+                "CHECK AUTOMATIC BACKUP STATUS"
+        );
+        root.addView(diagnosticButton);
+
         ScrollView scrollView = new ScrollView(this);
 
         scrollView.setFillViewport(true);
@@ -200,6 +211,10 @@ public class DatabaseBackupActivity extends Activity {
         viewDriveBackupsButton.setOnClickListener(
                 v -> loadGoogleDriveBackups()
         );
+
+        diagnosticButton.setOnClickListener(
+                v -> checkAutomaticBackupStatus()
+        );
     }
 
     private void setButtons(boolean enabled) {
@@ -209,6 +224,7 @@ public class DatabaseBackupActivity extends Activity {
         connectDriveButton.setEnabled(enabled);
         syncDriveButton.setEnabled(enabled);
         viewDriveBackupsButton.setEnabled(enabled);
+        diagnosticButton.setEnabled(enabled);
     }
 
     private boolean beginOperation() {
@@ -258,6 +274,250 @@ public class DatabaseBackupActivity extends Activity {
         return message == null
                 ? e.getClass().getSimpleName()
                 : message;
+    }
+
+    // -------------------------------------------------
+    // AUTOMATIC BACKUP DIAGNOSTICS
+    // -------------------------------------------------
+
+    private void checkAutomaticBackupStatus() {
+
+        if (!beginOperation()) {
+            return;
+        }
+
+        showStatus(
+                "Checking automatic backup system...\n\n" +
+                "Please wait."
+        );
+
+        new Thread(() -> {
+
+            StringBuilder report =
+                    new StringBuilder();
+
+            try {
+
+                BackupQueueDatabase queue =
+                        BackupQueueDatabase.getInstance(
+                                getApplicationContext()
+                        );
+
+                report.append(
+                        "STAR POS AUTOMATIC BACKUP DIAGNOSTICS\n\n"
+                );
+
+                // Queue database health.
+
+                report.append("QUEUE DATABASE: ");
+
+                boolean healthy =
+                        queue.isDatabaseAccessible();
+
+                report.append(
+                        healthy ? "HEALTHY" : "ERROR"
+                );
+
+                report.append("\n\n");
+
+                // Pending jobs.
+
+                report.append("PENDING JOBS: ")
+                        .append(queue.getPendingCount())
+                        .append("\n\n");
+
+                // Recent jobs.
+
+                List<BackupQueueDatabase.BackupJob> jobs =
+                        queue.getRecentJobs(20);
+
+                report.append("RECENT BACKUP JOBS\n");
+                report.append(
+                        "============================\n\n"
+                );
+
+                if (jobs == null || jobs.isEmpty()) {
+
+                    report.append(
+                            "NO BACKUP JOB FOUND.\n\n"
+                    );
+
+                } else {
+
+                    SimpleDateFormat dateFormat =
+                            new SimpleDateFormat(
+                                    "dd-MM-yyyy HH:mm:ss",
+                                    Locale.US
+                            );
+
+                    for (
+                            BackupQueueDatabase.BackupJob job
+                            : jobs
+                    ) {
+
+                        report.append("JOB ID: ")
+                                .append(job.id)
+                                .append("\n");
+
+                        report.append("REASON: ")
+                                .append(job.reason)
+                                .append("\n");
+
+                        report.append("STATUS: ")
+                                .append(job.status)
+                                .append("\n");
+
+                        report.append("ATTEMPTS: ")
+                                .append(job.attempts)
+                                .append("\n");
+
+                        report.append("LAST UPDATE: ")
+                                .append(
+                                        dateFormat.format(
+                                                new Date(job.updatedAt)
+                                        )
+                                )
+                                .append("\n");
+
+                        report.append("BACKUP FILE: ")
+                                .append(
+                                        job.backupFile == null
+                                                ? "NOT CREATED"
+                                                : job.backupFile
+                                )
+                                .append("\n");
+
+                        report.append("CLOUD STATUS: ")
+                                .append(job.cloudStatus)
+                                .append("\n");
+
+                        report.append("LAST ERROR: ")
+                                .append(
+                                        job.lastError == null
+                                                ? "NONE"
+                                                : job.lastError
+                                )
+                                .append("\n");
+
+                        report.append(
+                                "----------------------------\n"
+                        );
+                    }
+                }
+
+                // WorkManager status.
+
+                report.append("\nWORKMANAGER STATUS\n");
+
+                report.append(
+                        "============================\n"
+                );
+
+                try {
+
+                    androidx.work.WorkManager workManager =
+                            androidx.work.WorkManager.getInstance(
+                                    getApplicationContext()
+                            );
+
+                    List<androidx.work.WorkInfo> workInfos =
+                            workManager
+                                    .getWorkInfosForUniqueWork(
+                                            AUTO_BACKUP_WORK_NAME
+                                    )
+                                    .get(
+                                            15,
+                                            java.util.concurrent.TimeUnit.SECONDS
+                                    );
+
+                    if (
+                            workInfos == null ||
+                            workInfos.isEmpty()
+                    ) {
+
+                        report.append(
+                                "AUTO BACKUP WORK: NOT FOUND\n"
+                        );
+
+                    } else {
+
+                        for (
+                                androidx.work.WorkInfo info
+                                : workInfos
+                        ) {
+
+                            report.append("WORK STATE: ")
+                                    .append(info.getState())
+                                    .append("\n");
+
+                            report.append("WORK ID: ")
+                                    .append(info.getId())
+                                    .append("\n");
+
+                            report.append("RUN ATTEMPTS: ")
+                                    .append(
+                                            info.getRunAttemptCount()
+                                    )
+                                    .append("\n\n");
+                        }
+                    }
+
+                } catch (Exception e) {
+
+                    report.append(
+                            "WORKMANAGER CHECK ERROR: "
+                    );
+
+                    report.append(getError(e))
+                            .append("\n");
+                }
+
+                // Local backup folder.
+
+                report.append("\nBACKUP FOLDER\n");
+
+                report.append(
+                        "============================\n"
+                );
+
+                File[] files = getBackupFiles();
+
+                report.append("LOCAL BACKUP FILES: ")
+                        .append(files.length)
+                        .append("\n\n");
+
+                for (File file : files) {
+
+                    report.append(file.getName())
+                            .append("\n");
+
+                    report.append(
+                            formatSize(file.length())
+                    );
+
+                    report.append("\n\n");
+                }
+
+            } catch (Exception e) {
+
+                report.append("\nDIAGNOSTIC ERROR:\n");
+
+                report.append(
+                        getError(e)
+                );
+            }
+
+            String finalReport =
+                    report.toString();
+
+            runOnUiThread(() -> {
+
+                endOperation();
+
+                showStatus(finalReport);
+            });
+
+        }).start();
     }
 
     // -------------------------------------------------
@@ -437,9 +697,6 @@ public class DatabaseBackupActivity extends Activity {
                     );
                 }
 
-                // VACUUM INTO creates a consistent SQLite snapshot.
-                // It includes committed WAL changes.
-
                 String path =
                         temporaryFile.getAbsolutePath()
                                 .replace("'", "''");
@@ -457,8 +714,6 @@ public class DatabaseBackupActivity extends Activity {
                 }
 
                 verifyDatabaseOrThrow(temporaryFile);
-
-                // Rename only after successful verification.
 
                 if (!temporaryFile.renameTo(finalFile)) {
 
@@ -556,8 +811,6 @@ public class DatabaseBackupActivity extends Activity {
                     SQLiteDatabase.OPEN_READONLY
             );
 
-            // Check SQLite integrity.
-
             cursor = database.rawQuery(
                     "PRAGMA integrity_check",
                     null
@@ -576,8 +829,6 @@ public class DatabaseBackupActivity extends Activity {
             if (!"ok".equalsIgnoreCase(integrity)) {
                 return "SQLite integrity: " + integrity;
             }
-
-            // Check database version.
 
             cursor = database.rawQuery(
                     "PRAGMA user_version",
@@ -599,8 +850,6 @@ public class DatabaseBackupActivity extends Activity {
                         REQUIRED_DB_VERSION +
                         ", Found: " + version;
             }
-
-            // Check required tables.
 
             for (String table : REQUIRED_TABLES) {
 
@@ -992,8 +1241,6 @@ public class DatabaseBackupActivity extends Activity {
                                 accessToken
                         );
 
-                // Additional local validation.
-
                 verifyDatabaseOrThrow(downloadedFile);
 
                 runOnUiThread(() -> {
@@ -1100,8 +1347,6 @@ public class DatabaseBackupActivity extends Activity {
         new Thread(() -> {
 
             try {
-
-                // Verify again immediately before preparation.
 
                 verifyDatabaseOrThrow(downloadedFile);
 
@@ -1293,8 +1538,6 @@ public class DatabaseBackupActivity extends Activity {
 
             try {
 
-                // Never upload an invalid local database.
-
                 verifyDatabaseOrThrow(file);
 
                 String response =
@@ -1315,8 +1558,6 @@ public class DatabaseBackupActivity extends Activity {
                             "Google Drive did not return a file ID."
                     );
                 }
-
-                // Save upload record only after successful upload.
 
                 boolean saved =
                         prefs.edit()
@@ -1342,8 +1583,6 @@ public class DatabaseBackupActivity extends Activity {
                 errors.add(
                         file.getName() + ": " + getError(e)
                 );
-
-                // Continue with the remaining backups.
             }
         }
 
