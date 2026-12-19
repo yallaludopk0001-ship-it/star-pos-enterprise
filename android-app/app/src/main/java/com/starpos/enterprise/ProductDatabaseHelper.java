@@ -1,13 +1,12 @@
 
 package com.starpos.enterprise;
 
-import android.content.Context;
 import android.content.ContentValues;
+import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
-
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -590,7 +589,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         db.beginTransaction();
 
         try {
-            String sku = getNextProductCodeInsideTransaction(db);
+           String sku = ProductCodeManager.getNextProductCodeInsideTransaction(db);
 
             ContentValues values = new ContentValues();
             values.put("sku", sku);
