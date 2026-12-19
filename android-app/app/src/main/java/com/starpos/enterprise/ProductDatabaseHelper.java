@@ -891,3 +891,839 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // END OF PART 1
     // PART 2 WILL CONTINUE INSIDE THIS CLASS
     // =====================================================
+
+    // =====================================================
+    // SUPPLIERS
+    // =====================================================
+
+    public long addSupplier(
+            String name,
+            String phone,
+            String whatsapp,
+            String email,
+            String address,
+            String city,
+            double openingBalance,
+            String notes
+    ) {
+
+        if (name == null ||
+                name.trim().isEmpty() ||
+                openingBalance < 0) {
+            return -1;
+        }
+
+        return executeWrite(() -> {
+
+            ContentValues values = new ContentValues();
+
+            values.put(
+                "supplier_code",
+                "SUP-" + System.currentTimeMillis()
+            );
+            values.put("name", name.trim());
+            values.put("phone", phone);
+            values.put("whatsapp", whatsapp);
+            values.put("email", email);
+            values.put("address", address);
+            values.put("city", city);
+            values.put("opening_balance", openingBalance);
+            values.put("current_balance", openingBalance);
+            values.put("notes", notes);
+            values.put("created_at", getCurrentDate());
+
+            return getWritableDatabase().insert(
+                "suppliers", null, values
+            );
+
+        }, result -> result != -1);
+    }
+
+    public int updateSupplier(
+            int id,
+            String name,
+            String phone,
+            String whatsapp,
+            String email,
+            String address,
+            String city,
+            String notes
+    ) {
+
+        if (name == null || name.trim().isEmpty()) {
+            return 0;
+        }
+
+        return executeWrite(() -> {
+
+            ContentValues values = new ContentValues();
+            values.put("name", name.trim());
+            values.put("phone", phone);
+            values.put("whatsapp", whatsapp);
+            values.put("email", email);
+            values.put("address", address);
+            values.put("city", city);
+            values.put("notes", notes);
+
+            return getWritableDatabase().update(
+                "suppliers",
+                values,
+                "id=?",
+                new String[]{String.valueOf(id)}
+            );
+
+        }, result -> result > 0);
+    }
+
+    public Cursor getAllSuppliers() {
+
+        return getReadableDatabase().query(
+            "suppliers",
+            null,
+            null,
+            null,
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    public Cursor getSupplierById(int id) {
+
+        return getReadableDatabase().query(
+            "suppliers",
+            null,
+            "id=?",
+            new String[]{String.valueOf(id)},
+            null,
+            null,
+            null
+        );
+    }
+
+    public Cursor searchSuppliers(String keyword) {
+
+        return getReadableDatabase().query(
+            "suppliers",
+            null,
+            "name LIKE ? OR phone LIKE ? OR supplier_code LIKE ?",
+            new String[]{
+                "%" + keyword + "%",
+                "%" + keyword + "%",
+                "%" + keyword + "%"
+            },
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    public int deleteSupplier(int id) {
+
+        return executeWrite(() -> {
+
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+
+            try {
+
+                Cursor cursor = db.rawQuery(
+                    "SELECT COUNT(*) FROM purchases WHERE supplier_id=?",
+                    new String[]{String.valueOf(id)}
+                );
+
+                try {
+
+                    if (cursor.moveToFirst() &&
+                            cursor.getInt(0) > 0) {
+                        return -1;
+                    }
+
+                } finally {
+                    cursor.close();
+                }
+
+                int deleted = db.delete(
+                    "suppliers",
+                    "id=?",
+                    new String[]{String.valueOf(id)}
+                );
+
+                if (deleted > 0) {
+                    db.setTransactionSuccessful();
+                }
+
+                return deleted;
+
+            } finally {
+                db.endTransaction();
+            }
+
+        }, result -> result > 0);
+    }
+
+    // =====================================================
+    // SAVE PURCHASE
+    // =====================================================
+
+    public PurchaseResult savePurchase(
+            int supplierId,
+            List<PurchaseItem> items,
+            double paidAmount
+    ) {
+
+        if (items == null ||
+                items.isEmpty() ||
+                supplierId <= 0 ||
+                paidAmount < 0) {
+
+            return new PurchaseResult(
+                false, "Invalid purchase", null, 0, 0
+            );
+        }
+
+        return executeWrite(() -> {
+
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+
+            try {
+
+                Cursor supplierCursor = db.query(
+                    "suppliers",
+                    new String[]{"name"},
+                    "id=?",
+                    new String[]{String.valueOf(supplierId)},
+                    null,
+                    null,
+                    null
+                );
+
+                String supplierName;
+
+                try {
+
+                    if (!supplierCursor.moveToFirst()) {
+                        return new PurchaseResult(
+                            false, "Supplier not found", null, 0, 0
+                        );
+                    }
+
+                    supplierName = supplierCursor.getString(0);
+
+                } finally {
+                    supplierCursor.close();
+                }
+
+                ArrayList<PreparedPurchaseItem> prepared =
+                    new ArrayList<>();
+
+                double total = 0;
+
+                for (PurchaseItem item : items) {
+
+                    if (item == null ||
+                            item.sku == null ||
+                            item.quantity <= 0 ||
+                            item.purchasePrice < 0) {
+
+                        return new PurchaseResult(
+                            false, "Invalid purchase item", null, 0, 0
+                        );
+                    }
+
+                    Cursor productCursor = db.query(
+                        "products",
+                        new String[]{"id", "sku", "name"},
+                        "sku=?",
+                        new String[]{item.sku},
+                        null,
+                        null,
+                        null
+                    );
+
+                    try {
+
+                        if (!productCursor.moveToFirst()) {
+                            return new PurchaseResult(
+                                false,
+                                "Product not found: " + item.sku,
+                                null,
+                                0,
+                                0
+                            );
+                        }
+
+                        PreparedPurchaseItem p =
+                            new PreparedPurchaseItem();
+
+                        p.productId = productCursor.getInt(0);
+                        p.sku = productCursor.getString(1);
+                        p.name = productCursor.getString(2);
+                        p.quantity = item.quantity;
+                        p.purchasePrice = item.purchasePrice;
+
+                        prepared.add(p);
+
+                        total += item.quantity * item.purchasePrice;
+
+                    } finally {
+                        productCursor.close();
+                    }
+                }
+
+                if (paidAmount > total) {
+                    return new PurchaseResult(
+                        false, "Payment exceeds total", null, total, 0
+                    );
+                }
+
+                double due = total - paidAmount;
+
+                int number = 1;
+
+                Cursor counterCursor = db.rawQuery(
+                    "SELECT next_number FROM purchase_counter WHERE id=1",
+                    null
+                );
+
+                try {
+                    if (counterCursor.moveToFirst()) {
+                        number = counterCursor.getInt(0);
+                    }
+                } finally {
+                    counterCursor.close();
+                }
+
+                String purchaseNo = String.format(
+                    Locale.US,
+                    "PUR-%06d",
+                    number
+                );
+
+                ContentValues purchase = new ContentValues();
+                purchase.put("purchase_no", purchaseNo);
+                purchase.put("supplier_id", supplierId);
+                purchase.put("supplier_name", supplierName);
+                purchase.put("total", total);
+                purchase.put("paid_amount", paidAmount);
+                purchase.put("due_amount", due);
+                purchase.put("created_at", getCurrentDate());
+
+                long purchaseId = db.insert(
+                    "purchases", null, purchase
+                );
+
+                if (purchaseId == -1) {
+                    return new PurchaseResult(
+                        false, "Could not save purchase", null, 0, 0
+                    );
+                }
+
+                for (PreparedPurchaseItem p : prepared) {
+
+                    Cursor stockCursor = db.query(
+                        "products",
+                        new String[]{"quantity", "purchase_price"},
+                        "id=?",
+                        new String[]{String.valueOf(p.productId)},
+                        null,
+                        null,
+                        null
+                    );
+
+                    int oldQuantity;
+                    double oldPrice;
+
+                    try {
+
+                        if (!stockCursor.moveToFirst()) {
+                            return new PurchaseResult(
+                                false, "Product not found", null, 0, 0
+                            );
+                        }
+
+                        oldQuantity = stockCursor.getInt(0);
+                        oldPrice = stockCursor.getDouble(1);
+
+                    } finally {
+                        stockCursor.close();
+                    }
+
+                    double averagePrice = oldQuantity <= 0
+                        ? p.purchasePrice
+                        : (
+                            oldQuantity * oldPrice +
+                            p.quantity * p.purchasePrice
+                          ) / (oldQuantity + p.quantity);
+
+                    ContentValues line = new ContentValues();
+                    line.put("purchase_id", purchaseId);
+                    line.put("product_id", p.productId);
+                    line.put("sku", p.sku);
+                    line.put("name", p.name);
+                    line.put("quantity", p.quantity);
+                    line.put("purchase_price", p.purchasePrice);
+                    line.put(
+                        "line_total",
+                        p.quantity * p.purchasePrice
+                    );
+
+                    if (db.insert(
+                        "purchase_items", null, line
+                    ) == -1) {
+                        return new PurchaseResult(
+                            false, "Could not save purchase item",
+                            null, 0, 0
+                        );
+                    }
+
+                    ContentValues stock = new ContentValues();
+                    stock.put("quantity", oldQuantity + p.quantity);
+                    stock.put("purchase_price", averagePrice);
+
+                    if (db.update(
+                        "products",
+                        stock,
+                        "id=?",
+                        new String[]{String.valueOf(p.productId)}
+                    ) != 1) {
+                        return new PurchaseResult(
+                            false, "Stock update failed", null, 0, 0
+                        );
+                    }
+                }
+
+                db.execSQL(
+                    "UPDATE suppliers SET current_balance = " +
+                    "current_balance + ? WHERE id=?",
+                    new Object[]{due, supplierId}
+                );
+
+                ContentValues next = new ContentValues();
+                next.put("next_number", number + 1);
+
+                if (db.update(
+                    "purchase_counter",
+                    next,
+                    "id=1",
+                    null
+                ) != 1) {
+                    return new PurchaseResult(
+                        false, "Counter update failed", null, 0, 0
+                    );
+                }
+
+                db.setTransactionSuccessful();
+
+                return new PurchaseResult(
+                    true,
+                    "Purchase saved successfully",
+                    purchaseNo,
+                    total,
+                    due
+                );
+
+            } finally {
+                db.endTransaction();
+            }
+
+        }, result -> result != null && result.success);
+    }
+
+    // =====================================================
+    // PURCHASE HISTORY
+    // =====================================================
+
+    public Cursor getPurchaseHistory() {
+
+        return getReadableDatabase().query(
+            "purchases",
+            null,
+            null,
+            null,
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    public Cursor getPurchaseItems(long purchaseId) {
+
+        return getReadableDatabase().query(
+            "purchase_items",
+            null,
+            "purchase_id=?",
+            new String[]{String.valueOf(purchaseId)},
+            null,
+            null,
+            "id ASC"
+        );
+    }
+
+    public Cursor getSupplierPurchases(int supplierId) {
+
+        return getReadableDatabase().query(
+            "purchases",
+            null,
+            "supplier_id=?",
+            new String[]{String.valueOf(supplierId)},
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    // =====================================================
+    // ADD CUSTOMER
+    // =====================================================
+
+    public long addCustomer(
+            String name,
+            String phone,
+            String whatsapp,
+            String email,
+            String address,
+            String city,
+            double openingBalance,
+            String notes
+    ) {
+
+        if (name == null ||
+                name.trim().isEmpty() ||
+                openingBalance < 0) {
+            return -1;
+        }
+
+        return executeWrite(() -> {
+
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+
+            try {
+
+                String code = "CUS-" + System.currentTimeMillis();
+
+                ContentValues values = new ContentValues();
+                values.put("customer_code", code);
+                values.put("name", name.trim());
+                values.put("phone", phone);
+                values.put("whatsapp", whatsapp);
+                values.put("email", email);
+                values.put("address", address);
+                values.put("city", city);
+                values.put("opening_balance", openingBalance);
+                values.put("current_balance", openingBalance);
+                values.put("notes", notes);
+                values.put("created_at", getCurrentDate());
+
+                long id = db.insert("customers", null, values);
+
+                if (id == -1) {
+                    return -1L;
+                }
+
+                if (openingBalance > 0) {
+
+                    ContentValues ledger = new ContentValues();
+                    ledger.put("customer_id", id);
+                    ledger.put("transaction_type", "OPENING");
+                    ledger.put("reference_no", code);
+                    ledger.put("debit", openingBalance);
+                    ledger.put("credit", 0);
+                    ledger.put("balance_after", openingBalance);
+                    ledger.put("notes", "Opening balance");
+                    ledger.put("created_at", getCurrentDate());
+
+                    if (db.insert(
+                        "customer_transactions", null, ledger
+                    ) == -1) {
+                        return -1L;
+                    }
+                }
+
+                db.setTransactionSuccessful();
+                return id;
+
+            } finally {
+                db.endTransaction();
+            }
+
+        }, result -> result != -1);
+    }
+
+    // =====================================================
+    // UPDATE CUSTOMER
+    // =====================================================
+
+    public int updateCustomer(
+            int id,
+            String name,
+            String phone,
+            String whatsapp,
+            String email,
+            String address,
+            String city,
+            String notes
+    ) {
+
+        if (name == null || name.trim().isEmpty()) {
+            return 0;
+        }
+
+        return executeWrite(() -> {
+
+            ContentValues values = new ContentValues();
+            values.put("name", name.trim());
+            values.put("phone", phone);
+            values.put("whatsapp", whatsapp);
+            values.put("email", email);
+            values.put("address", address);
+            values.put("city", city);
+            values.put("notes", notes);
+
+            return getWritableDatabase().update(
+                "customers",
+                values,
+                "id=?",
+                new String[]{String.valueOf(id)}
+            );
+
+        }, result -> result > 0);
+    }
+
+    // =====================================================
+    // CUSTOMER READ METHODS
+    // =====================================================
+
+    public Cursor getAllCustomers() {
+
+        return getReadableDatabase().query(
+            "customers",
+            null,
+            null,
+            null,
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    public Cursor getCustomerById(int id) {
+
+        return getReadableDatabase().query(
+            "customers",
+            null,
+            "id=?",
+            new String[]{String.valueOf(id)},
+            null,
+            null,
+            null
+        );
+    }
+
+    public Cursor searchCustomers(String keyword) {
+
+        return getReadableDatabase().query(
+            "customers",
+            null,
+            "name LIKE ? OR phone LIKE ? OR customer_code LIKE ?",
+            new String[]{
+                "%" + keyword + "%",
+                "%" + keyword + "%",
+                "%" + keyword + "%"
+            },
+            null,
+            null,
+            "id DESC"
+        );
+    }
+
+    // =====================================================
+    // DELETE CUSTOMER
+    // =====================================================
+
+    public int deleteCustomer(int id) {
+
+        return executeWrite(() -> {
+
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+
+            try {
+
+                Cursor cursor = db.rawQuery(
+                    "SELECT " +
+                    "(SELECT COUNT(*) FROM customer_transactions " +
+                    "WHERE customer_id=?), " +
+                    "(SELECT COUNT(*) FROM sales WHERE customer_id=?)",
+                    new String[]{
+                        String.valueOf(id),
+                        String.valueOf(id)
+                    }
+                );
+
+                try {
+
+                    if (cursor.moveToFirst() &&
+                            (cursor.getInt(0) > 0 ||
+                             cursor.getInt(1) > 0)) {
+                        return -1;
+                    }
+
+                } finally {
+                    cursor.close();
+                }
+
+                int deleted = db.delete(
+                    "customers",
+                    "id=?",
+                    new String[]{String.valueOf(id)}
+                );
+
+                if (deleted > 0) {
+                    db.setTransactionSuccessful();
+                }
+
+                return deleted;
+
+            } finally {
+                db.endTransaction();
+            }
+
+        }, result -> result > 0);
+    }
+
+    // =====================================================
+    // CUSTOMER BALANCE AND LEDGER
+    // =====================================================
+
+    public double getCustomerOutstanding(int customerId) {
+
+        Cursor cursor = getReadableDatabase().rawQuery(
+            "SELECT current_balance FROM customers WHERE id=?",
+            new String[]{String.valueOf(customerId)}
+        );
+
+        try {
+
+            if (cursor.moveToFirst()) {
+                return cursor.getDouble(0);
+            }
+
+        } finally {
+            cursor.close();
+        }
+
+        return 0;
+    }
+
+    public Cursor getCustomerLedger(int customerId) {
+
+        return getReadableDatabase().query(
+            "customer_transactions",
+            null,
+            "customer_id=?",
+            new String[]{String.valueOf(customerId)},
+            null,
+            null,
+            "id ASC"
+        );
+    }
+
+    // =====================================================
+    // SAVE CUSTOMER PAYMENT
+    // =====================================================
+
+    public boolean saveCustomerPayment(
+            int customerId,
+            double amount,
+            String notes
+    ) {
+
+        if (customerId <= 0 || amount <= 0) {
+            return false;
+        }
+
+        return executeWrite(() -> {
+
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+
+            try {
+
+                Cursor cursor = db.query(
+                    "customers",
+                    new String[]{"current_balance"},
+                    "id=?",
+                    new String[]{String.valueOf(customerId)},
+                    null,
+                    null,
+                    null
+                );
+
+                double balance;
+
+                try {
+
+                    if (!cursor.moveToFirst()) {
+                        return false;
+                    }
+
+                    balance = cursor.getDouble(0);
+
+                } finally {
+                    cursor.close();
+                }
+
+                if (amount > balance) {
+                    return false;
+                }
+
+                double newBalance = balance - amount;
+
+                ContentValues customer = new ContentValues();
+                customer.put("current_balance", newBalance);
+
+                if (db.update(
+                    "customers",
+                    customer,
+                    "id=?",
+                    new String[]{String.valueOf(customerId)}
+                ) != 1) {
+                    return false;
+                }
+
+                ContentValues ledger = new ContentValues();
+                ledger.put("customer_id", customerId);
+                ledger.put("transaction_type", "PAYMENT");
+                ledger.put(
+                    "reference_no",
+                    "REC-" + System.currentTimeMillis()
+                );
+                ledger.put("debit", 0);
+                ledger.put("credit", amount);
+                ledger.put("balance_after", newBalance);
+                ledger.put("notes", notes);
+                ledger.put("created_at", getCurrentDate());
+
+                if (db.insert(
+                    "customer_transactions", null, ledger
+                ) == -1) {
+                    return false;
+                }
+
+                db.setTransactionSuccessful();
+                return true;
+
+            } finally {
+                db.endTransaction();
+            }
+
+        }, result -> result);
+    }
+
+    // =====================================================
+    // END OF PART 2
+    // PART 3 WILL CONTINUE INSIDE THIS CLASS
+    // =====================================================
