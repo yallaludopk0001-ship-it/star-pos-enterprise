@@ -1727,3 +1727,411 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // END OF PART 2
     // PART 3 WILL CONTINUE INSIDE THIS CLASS
     // =====================================================
+
+    // =========================
+    // PART 3: SALES & REPORTS
+    // =========================
+
+    public long saveSale(List<SaleItem> items) {
+        return saveSale(items, 0, 0);
+    }
+
+    public long saveSale(List<SaleItem> items, int customerId, double paidAmount) {
+        if (items == null || items.isEmpty()) return -1;
+
+        SQLiteDatabase db = getWritableDatabase();
+        long saleId = -1;
+
+        db.beginTransaction();
+        try {
+            double total = 0;
+            double totalProfit = 0;
+
+            for (SaleItem item : items) {
+                if (item == null || item.quantity <= 0) {
+                    throw new IllegalArgumentException("Invalid sale item");
+                }
+
+                Cursor c = db.rawQuery(
+                    "SELECT name, sku, purchase_price, sale_price, quantity " +
+                    "FROM products WHERE id=?",
+                    new String[]{String.valueOf(item.productId)}
+                );
+
+                try {
+                    if (!c.moveToFirst()) {
+                        throw new IllegalStateException("Product not found");
+                    }
+
+                    int available = c.getInt(4);
+                    if (available < item.quantity) {
+                        throw new IllegalStateException(
+                            "Insufficient stock for " + c.getString(0)
+                        );
+                    }
+
+                    double cost = c.getDouble(2);
+                    double price = c.getDouble(3);
+
+                    item.name = c.getString(0);
+                    item.sku = c.getString(1);
+                    item.purchasePrice = cost;
+                    item.salePrice = price;
+                    item.lineTotal = price * item.quantity;
+                    item.profit = (price - cost) * item.quantity;
+
+                    total += item.lineTotal;
+                    totalProfit += item.profit;
+
+                } finally {
+                    c.close();
+                }
+            }
+
+            if (paidAmount < 0) {
+                throw new IllegalArgumentException("Invalid paid amount");
+            }
+
+            if (paidAmount > total) paidAmount = total;
+
+            String invoice = generateInvoiceNumber(db);
+            long now = System.currentTimeMillis();
+
+            ContentValues sale = new ContentValues();
+            sale.put("invoice_no", invoice);
+            sale.put("total", total);
+            sale.put("profit", totalProfit);
+            sale.put("customer_id", customerId > 0 ? customerId : null);
+            sale.put("paid_amount", paidAmount);
+            sale.put("due_amount", total - paidAmount);
+            sale.put("payment_status",
+                paidAmount >= total ? "PAID" :
+                paidAmount > 0 ? "PARTIAL" : "UNPAID");
+            sale.put("created_at", now);
+
+            saleId = db.insertOrThrow("sales", null, sale);
+
+            for (SaleItem item : items) {
+                ContentValues row = new ContentValues();
+                row.put("sale_id", saleId);
+                row.put("product_id", item.productId);
+                row.put("sku", item.sku);
+                row.put("name", item.name);
+                row.put("quantity", item.quantity);
+                row.put("sale_price", item.salePrice);
+                row.put("purchase_price", item.purchasePrice);
+                row.put("line_total", item.lineTotal);
+                row.put("profit", item.profit);
+
+                db.insertOrThrow("sale_items", null, row);
+
+                ContentValues stock = new ContentValues();
+                stock.put("quantity", item.quantity);
+
+                int changed = db.update(
+                    "products",
+                    stock,
+                    "id=? AND quantity>=?",
+                    new String[]{
+                        String.valueOf(item.productId),
+                        String.valueOf(item.quantity)
+                    }
+                );
+
+                if (changed != 1) {
+                    throw new IllegalStateException("Stock update failed");
+                }
+            }
+
+            if (customerId > 0) {
+                double due = total - paidAmount;
+
+                if (due > 0) {
+                    ContentValues transaction = new ContentValues();
+                    transaction.put("customer_id", customerId);
+                    transaction.put("type", "SALE_DUE");
+                    transaction.put("amount", due);
+                    transaction.put("reference_id", saleId);
+                    transaction.put("description", "Invoice " + invoice);
+                    transaction.put("created_at", now);
+
+                    db.insertOrThrow(
+                        "customer_transactions",
+                        null,
+                        transaction
+                    );
+                }
+
+                if (paidAmount > 0) {
+                    ContentValues transaction = new ContentValues();
+                    transaction.put("customer_id", customerId);
+                    transaction.put("type", "PAYMENT");
+                    transaction.put("amount", paidAmount);
+                    transaction.put("reference_id", saleId);
+                    transaction.put("description", "Payment for " + invoice);
+                    transaction.put("created_at", now);
+
+                    db.insertOrThrow(
+                        "customer_transactions",
+                        null,
+                        transaction
+                    );
+                }
+            }
+
+            db.setTransactionSuccessful();
+
+        } finally {
+            db.endTransaction();
+        }
+
+        requestAutomaticBackup("SALE");
+        return saleId;
+    }
+
+    private String generateInvoiceNumber(SQLiteDatabase db) {
+        Cursor c = db.rawQuery(
+            "SELECT last_number FROM bill_counter WHERE id=1",
+            null
+        );
+
+        int next = 1;
+        try {
+            if (c.moveToFirst()) {
+                next = c.getInt(0) + 1;
+            }
+        } finally {
+            c.close();
+        }
+
+        ContentValues values = new ContentValues();
+        values.put("last_number", next);
+
+        int updated = db.update(
+            "bill_counter",
+            values,
+            "id=1",
+            null
+        );
+
+        if (updated == 0) {
+            values.put("id", 1);
+            db.insertOrThrow("bill_counter", null, values);
+        }
+
+        return String.format(
+            Locale.US,
+            "INV-%06d",
+            next
+        );
+    }
+
+    public List<SaleItem> getSaleItems(long saleId) {
+        List<SaleItem> list = new ArrayList<>();
+
+        SQLiteDatabase db = getReadableDatabase();
+        Cursor c = db.rawQuery(
+            "SELECT product_id, sku, name, quantity, sale_price, " +
+            "purchase_price, line_total, profit " +
+            "FROM sale_items WHERE sale_id=?",
+            new String[]{String.valueOf(saleId)}
+        );
+
+        try {
+            while (c.moveToNext()) {
+                SaleItem item = new SaleItem();
+
+                item.productId = c.getInt(0);
+                item.sku = c.getString(1);
+                item.name = c.getString(2);
+                item.quantity = c.getInt(3);
+                item.salePrice = c.getDouble(4);
+                item.purchasePrice = c.getDouble(5);
+                item.lineTotal = c.getDouble(6);
+                item.profit = c.getDouble(7);
+
+                list.add(item);
+            }
+        } finally {
+            c.close();
+        }
+
+        return list;
+    }
+
+    public Cursor getSalesHistory() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        return db.rawQuery(
+            "SELECT id, invoice_no, total, profit, paid_amount, " +
+            "due_amount, payment_status, created_at " +
+            "FROM sales ORDER BY id DESC",
+            null
+        );
+    }
+
+    public Cursor getSaleById(long saleId) {
+        SQLiteDatabase db = getReadableDatabase();
+
+        return db.rawQuery(
+            "SELECT * FROM sales WHERE id=?",
+            new String[]{String.valueOf(saleId)}
+        );
+    }
+
+    public double getTodaySales() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(total),0) FROM sales " +
+            "WHERE date(created_at/1000,'unixepoch','localtime') = date('now','localtime')",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getTodayProfit() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(profit),0) FROM sales " +
+            "WHERE date(created_at/1000,'unixepoch','localtime') = date('now','localtime')",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public int getTotalProducts() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COUNT(*) FROM products",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public int getLowStockCount() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COUNT(*) FROM products WHERE quantity<=min_stock",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getInt(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getTotalPurchases() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(total),0) FROM purchases",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getTotalPaidSales() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(paid_amount),0) FROM sales",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getCustomerOutstanding() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(due_amount),0) FROM sales",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getSupplierOutstanding() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(balance),0) FROM suppliers",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getTotalSales() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(total),0) FROM sales",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    public double getTotalProfit() {
+        SQLiteDatabase db = getReadableDatabase();
+
+        Cursor c = db.rawQuery(
+            "SELECT COALESCE(SUM(profit),0) FROM sales",
+            null
+        );
+
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
+    }
+
+    // =========================
+    // END OF PRODUCT DATABASE
+    // =========================
+}
