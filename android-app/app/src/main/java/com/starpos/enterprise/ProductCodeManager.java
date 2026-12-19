@@ -152,4 +152,37 @@ public final class ProductCodeManager {
             number
         );
     }
+// Update counter after manually adding a PRD product code
+public static void updateCounterFromManualCode(
+        SQLiteDatabase db,
+        String sku
+) {
+
+    if (sku == null || !sku.matches("PRD-[0-9]+")) {
+        return;
+    }
+
+    long manualNumber;
+
+    try {
+        manualNumber = Long.parseLong(sku.substring(4));
+    } catch (NumberFormatException e) {
+        return;
+    }
+
+    if (manualNumber == Long.MAX_VALUE) {
+        throw new IllegalStateException(
+            "Product code limit reached."
+        );
+    }
+
+    initialize(db);
+
+    db.execSQL(
+        "UPDATE " + TABLE +
+        " SET next_number = MAX(next_number, ?) WHERE id = 1",
+        new Object[]{manualNumber + 1}
+    );
 }
+}
+
