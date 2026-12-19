@@ -1,4 +1,3 @@
-
 package com.starpos.enterprise;
 
 import android.content.ContentValues;
@@ -214,7 +213,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // PRODUCT COUNTER MIGRATION FIX
     // =====================================================
 
-    private void updateProductCounterFromExistingProducts(SQLiteDatabase db) {
+    
+     {
+    ProductCodeManager.updateCounterFromExistingProducts(db);
+}{
 
         Cursor cursor = null;
         int maximum = 0;
@@ -488,7 +490,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
     // PRODUCT CODE GENERATION
     // =====================================================
 
-    public synchronized String getNextProductCode() {
+     {
 
         SQLiteDatabase db = getReadableDatabase();
 
@@ -511,7 +513,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         }
     }
 
-    private String getNextProductCodeInsideTransaction(SQLiteDatabase db) {
+     {
 
         int number = 1;
 
