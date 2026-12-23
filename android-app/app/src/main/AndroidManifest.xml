@@ -23,6 +23,42 @@
             android:exported="false" />
 
         <activity
+            android:name=".PlatformLoginActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SuperAdminActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AdminManagementActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".LicenseActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".AdminPanelActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".EmployeeActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".RoleActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".BusinessBranchActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SyncActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SupplierActivity"
             android:exported="false" />
 

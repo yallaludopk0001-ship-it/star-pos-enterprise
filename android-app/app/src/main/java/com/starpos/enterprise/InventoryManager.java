@@ -402,6 +402,10 @@ public class InventoryManager {
                 stockBefore, newQuantity, reason, note
             );
 
+            SyncManager.enqueueAdjustment(
+                db, productId, delta, newQuantity, reason
+            );
+
             db.setTransactionSuccessful();
 
             result.success = true;

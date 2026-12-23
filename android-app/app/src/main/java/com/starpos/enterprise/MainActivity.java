@@ -132,6 +132,15 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
+        // PLATFORM ADMINISTRATION
+        addButton("PLATFORM ADMIN", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                PlatformLoginActivity.class
+            );
+            startActivity(intent);
+        });
+
         // BRANCH & WAREHOUSE
         addButton("BRANCH & WAREHOUSE", v -> {
             Intent intent = new Intent(

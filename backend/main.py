@@ -1,20 +1,5 @@
-from fastapi import FastAPI
+"""Entry point: run with `uvicorn main:app` from the backend folder."""
 
-app = FastAPI(
-    title="STAR POS Enterprise",
-    description="Enterprise POS and Smart Distribution System",
-    version="1.0.0"
-)
+from app.main import app
 
-@app.get("/")
-def home():
-    return {
-        "company": "STAR POS",
-        "system": "Enterprise POS",
-        "status": "Running",
-        "version": "1.0.0"
-    }
-
-@app.get("/health")
-def health():
-    return {"status": "healthy"}
+__all__ = ["app"]

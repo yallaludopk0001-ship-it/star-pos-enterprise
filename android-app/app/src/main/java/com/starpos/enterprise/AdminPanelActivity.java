@@ -1,0 +1,327 @@
+package com.starpos.enterprise;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.Locale;
+
+/**
+ * Panel for Admin and Employee sessions.
+ * Admin manages their own business; employees only see the sections their
+ * permissions allow.
+ */
+public class AdminPanelActivity extends Activity {
+
+    private static final int COLOR_TITLE = Color.rgb(20, 50, 90);
+    private static final int COLOR_MUTED = Color.rgb(107, 114, 128);
+    private static final int COLOR_NAV = Color.rgb(20, 65, 110);
+    private static final int COLOR_TEXT = Color.rgb(31, 41, 55);
+    private static final int COLOR_OK = Color.rgb(46, 125, 50);
+
+    private ProductDatabaseHelper database;
+    private AuthManager auth;
+    private SessionManager.Session session;
+    private long businessId;
+    private LinearLayout root;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        database = new ProductDatabaseHelper(this);
+        auth = new AuthManager(this);
+        session = auth.getCurrentSession(db());
+
+        if (session == null || session.businessId <= 0) {
+            Toast.makeText(
+                this, "Login required", Toast.LENGTH_LONG
+            ).show();
+            startActivity(new Intent(this, PlatformLoginActivity.class));
+            finish();
+            return;
+        }
+
+        businessId = session.businessId;
+
+        ScrollView scroll = new ScrollView(this);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(20), dp(16), dp(30));
+        root.setBackgroundColor(Color.rgb(242, 245, 250));
+        scroll.addView(root);
+        setContentView(scroll);
+
+        render();
+    }
+
+    private SQLiteDatabase db() {
+        return database.getWritableDatabase();
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density);
+    }
+
+    private boolean isAdmin() {
+        return SessionManager.PRINCIPAL_ADMIN.equals(session.principalType);
+    }
+
+    private boolean allowed(String permission) {
+        if (isAdmin()) {
+            return auth.hasPermission(db(), session, permission);
+        }
+        return auth.hasPermission(db(), session, permission);
+    }
+
+    // =====================================================
+    // RENDER
+    // =====================================================
+
+    private void render() {
+        root.removeAllViews();
+
+        String businessName = "-";
+        Cursor c = db().rawQuery(
+            "SELECT name FROM businesses WHERE id = ? LIMIT 1",
+            new String[]{String.valueOf(businessId)}
+        );
+        try {
+            if (c.moveToFirst()) {
+                businessName = c.getString(0);
+            }
+        } finally {
+            c.close();
+        }
+
+        TextView title = new TextView(this);
+        title.setText(isAdmin() ? "ADMIN PANEL" : "EMPLOYEE PANEL");
+        title.setTextSize(26);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(COLOR_TITLE);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText(
+            "Business: " + businessName + "\n" +
+            "Signed in as " + session.principalType.replace("_", " ") +
+            " #" + session.principalId
+        );
+        subtitle.setTextSize(12);
+        subtitle.setTextColor(COLOR_MUTED);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(4), 0, dp(12));
+        root.addView(subtitle);
+
+        addShortcuts();
+
+        if (isAdmin() || allowed("BRANCHES_MANAGE")) {
+            navButton("BRANCHES", v ->
+                startActivity(new Intent(this, BusinessBranchActivity.class)));
+        }
+
+        if (isAdmin() || allowed("EMPLOYEES_MANAGE")) {
+            navButton("EMPLOYEES", v ->
+                startActivity(new Intent(this, EmployeeActivity.class)));
+        }
+
+        if (isAdmin() || allowed("ROLES_MANAGE")) {
+            navButton("ROLES & PERMISSIONS", v ->
+                startActivity(new Intent(this, RoleActivity.class)));
+        }
+
+        if (isAdmin() || allowed("REPORTS_VIEW")) {
+            navButton("BUSINESS REPORT", v -> showBusinessReport());
+        }
+
+        if (isAdmin() || allowed("SYNC_MANAGE")) {
+            navButton("SERVER SYNC", v ->
+                startActivity(new Intent(this, SyncActivity.class)));
+        }
+
+        if (isAdmin() || allowed("LICENSE_VIEW")) {
+            navButton("LICENSE INFO", v -> showLicenseInfo());
+        }
+
+        if (!isAdmin()) {
+            navButton("MY PERMISSIONS", v -> showMyPermissions());
+        }
+
+        navButton("LOGOUT", v -> {
+            auth.logout(db());
+            startActivity(new Intent(this, PlatformLoginActivity.class));
+            finish();
+        });
+    }
+
+    private void addShortcuts() {
+        String[][] shortcuts = {
+            {"BILLING_CREATE", "NEW SALE (BILLING)", "billing"},
+            {"SALES_VIEW", "SALES HISTORY", "sales"},
+            {"PRODUCTS_VIEW", "PRODUCTS", "products"},
+            {"INVENTORY_VIEW", "INVENTORY", "inventory"},
+            {"PURCHASES_VIEW", "PURCHASES", "purchases"},
+            {"SUPPLIERS_MANAGE", "SUPPLIERS", "suppliers"},
+            {"REPORTS_VIEW", "ACCOUNTS & REPORTS", "accounts"},
+            {"WAREHOUSE_MANAGE", "BRANCH & WAREHOUSE", "warehouse"},
+            {"BACKUP_MANAGE", "DATABASE BACKUP", "backup"}
+        };
+
+        boolean headerAdded = false;
+
+        for (String[] shortcut : shortcuts) {
+            if (!allowed(shortcut[0])) {
+                continue;
+            }
+
+            if (!headerAdded) {
+                TextView header = new TextView(this);
+                header.setText("POS ACCESS");
+                header.setTextSize(15);
+                header.setTypeface(null, Typeface.BOLD);
+                header.setTextColor(COLOR_TITLE);
+                header.setPadding(0, dp(10), 0, dp(4));
+                root.addView(header);
+                headerAdded = true;
+            }
+
+            final String target = shortcut[2];
+            navButton(shortcut[1], v -> openPosScreen(target));
+        }
+    }
+
+    private void openPosScreen(String target) {
+        Class<?> activity;
+
+        switch (target) {
+            case "billing": activity = BillingActivity.class; break;
+            case "sales": activity = SalesHistoryActivity.class; break;
+            case "products": activity = ProductActivity.class; break;
+            case "inventory": activity = InventoryActivity.class; break;
+            case "purchases": activity = PurchaseActivity.class; break;
+            case "suppliers": activity = SupplierActivity.class; break;
+            case "accounts": activity = AccountsReportsActivity.class; break;
+            case "warehouse": activity = BranchWarehouseActivity.class; break;
+            case "backup": activity = DatabaseBackupActivity.class; break;
+            default: return;
+        }
+
+        startActivity(new Intent(this, activity));
+    }
+
+    private void navButton(String label, android.view.View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTypeface(null, Typeface.BOLD);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(COLOR_NAV);
+        b.setOnClickListener(listener);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        lp.setMargins(0, dp(4), 0, dp(4));
+        root.addView(b, lp);
+    }
+
+    // =====================================================
+    // REPORT / LICENSE / PERMISSIONS
+    // =====================================================
+
+    private void showBusinessReport() {
+        PlatformRepository.BusinessReport report =
+            PlatformRepository.getBusinessReport(db(), businessId);
+
+        String message =
+            "Branches: " + report.branches + "\n" +
+            "Employees: " + report.employees + "\n" +
+            "Roles: " + report.roles + "\n" +
+            "Registered devices: " + report.devices + "\n\n" +
+            "Sales: " + report.salesCount + "  (Rs. " +
+            String.format(Locale.US, "%.2f", report.salesTotal) + ")\n" +
+            "Purchases: " + report.purchasesCount + "  (Rs. " +
+            String.format(Locale.US, "%.2f", report.purchasesTotal) + ")\n\n" +
+            "License: " + report.licenseStatus +
+            (report.licenseExpiry == null
+                || report.licenseExpiry.isEmpty()
+                    ? "" : "  (expiry " + report.licenseExpiry + ")");
+
+        new AlertDialog.Builder(this)
+            .setTitle("BUSINESS REPORT")
+            .setMessage(message)
+            .setPositiveButton("CLOSE", null)
+            .show();
+    }
+
+    private void showLicenseInfo() {
+        Cursor c = db().rawQuery(
+            "SELECT l.license_key, l.status, l.expiry_date, " +
+            "l.max_devices, IFNULL(a.status, '') " +
+            "FROM admins a LEFT JOIN licenses l ON l.id = a.license_id " +
+            "WHERE a.business_id = ? LIMIT 1",
+            new String[]{String.valueOf(businessId)}
+        );
+
+        String message;
+        try {
+            if (c.moveToFirst() && c.getString(0) != null) {
+                message =
+                    "License: " + c.getString(0) + "\n" +
+                    "Status: " + c.getString(1) + "\n" +
+                    "Expiry: " + (c.getString(2) == null
+                        ? "-" : c.getString(2)) + "\n" +
+                    "Max devices: " + c.getInt(3);
+            } else {
+                message = "No license assigned to this business yet.";
+            }
+        } finally {
+            c.close();
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("LICENSE INFO")
+            .setMessage(message)
+            .setPositiveButton("CLOSE", null)
+            .show();
+    }
+
+    private void showMyPermissions() {
+        StringBuilder sb = new StringBuilder();
+        boolean any = false;
+
+        for (String[] permission : PlatformSchema.PERMISSIONS) {
+            if (allowed(permission[0])) {
+                sb.append("- ").append(permission[0]).append("\n");
+                any = true;
+            }
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("MY PERMISSIONS")
+            .setMessage(any ? sb.toString() : "No permissions assigned.")
+            .setPositiveButton("CLOSE", null)
+            .show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (database != null) {
+            database.close();
+        }
+        super.onDestroy();
+    }
+}

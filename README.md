@@ -38,3 +38,24 @@ Enterprise POS and Smart Distribution System
   - Pack-size management (`pack_size`, editable per product).
   - New database version: `9` (existing installs are migrated on first
     launch; opening balances are seeded without touching existing data).
+- **Platform Administration (Super Admin / Multi-Admin)**
+  - One Super Admin (owner), enforced by the database. First-run setup.
+  - Admin accounts: create, edit, activate, suspend, deactivate, reset
+    password, assign licenses, set expiry dates, manage permissions,
+    view activities.
+  - Admin panel: own business only - branches, employees, roles,
+    permissions, business reports, license info.
+  - Employee roles: Manager, Cashier, Accountant, Inventory Manager,
+    Salesperson + custom roles. Permission-gated POS access.
+  - Licenses and device registration with expiry/suspension/revocation
+    and device limits.
+  - Security: PBKDF2 password hashing, hashed session tokens, 5-attempt
+    lockout, RBAC, business data isolation, activity logs.
+  - Central server API (FastAPI) in `backend/` with authentication,
+    admin/user/license/device/permission endpoints and sync.
+  - New database version: `10`.
+  - Documentation: [docs/API.md](docs/API.md),
+    [docs/SECURITY.md](docs/SECURITY.md),
+    [docs/INSTALL.md](docs/INSTALL.md),
+    [docs/TESTING.md](docs/TESTING.md),
+    [docs/SCHEMA.md](docs/SCHEMA.md).

@@ -18,7 +18,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 9;
+    private static final int DB_VERSION = 10;
 
     private final Context appContext;
 
@@ -40,6 +40,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createCustomerTables(db);
         WarehouseManager.createTables(db);
         InventoryManager.createTables(db);
+        PlatformSchema.createTables(db);
     }
 
     private void createProductsTable(SQLiteDatabase db) {
@@ -154,6 +155,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createCustomerTables(db);
         WarehouseManager.createTables(db);
         InventoryManager.createTables(db);
+        PlatformSchema.createTables(db);
 
         updateProductCounterFromExistingProducts(db);
     }
@@ -522,6 +524,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             InventoryManager.recordOpening(
                 db, productId, sku, name.trim(), quantity
             );
+            SyncManager.enqueueProduct(
+                db, productId, sku, name.trim(), quantity, salePrice, "UPSERT"
+            );
 
             generatedCode = sku;
             db.setTransactionSuccessful();
@@ -586,6 +591,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             id = db.insertOrThrow("products", null, values);
             WarehouseManager.creditDefault(db, id, quantity);
             InventoryManager.recordOpening(db, id, sku, name.trim(), quantity);
+            SyncManager.enqueueProduct(
+                db, id, sku, name.trim(), quantity, salePrice, "UPSERT"
+            );
 
             ProductCodeManager.syncCounterWithManualCode(db, sku);
 
@@ -699,6 +707,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                         db, id, info[0], info[1], delta,
                         oldQuantity, quantity
                     );
+                    SyncManager.enqueueProduct(
+                        db, id, info[0], info[1], quantity, salePrice, "UPSERT"
+                    );
                 }
             }
 
@@ -766,6 +777,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
 
         if (result > 0) {
+            SyncManager.enqueueProductById(
+                getWritableDatabase(), id, "UPSERT"
+            );
             requestAutomaticBackup();
         }
 
@@ -884,6 +898,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             if (result > 0) {
                 InventoryManager.recordDelete(
                     db, id, info[0], info[1], stock
+                );
+                SyncManager.enqueueProduct(
+                    db, id, info[0], info[1], 0, 0, "DELETE"
                 );
                 WarehouseManager.deleteProductStock(db, id);
             }
@@ -1524,6 +1541,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     purchaseNumber
                 );
             }
+
+            SyncManager.enqueuePurchase(
+                db, purchaseId, purchaseNumber, total, paidAmount, due
+            );
 
             if (due > 0.000001) {
 
@@ -2312,6 +2333,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     invoiceNumber
                 );
             }
+
+            SyncManager.enqueueSale(
+                db, saleId, invoiceNumber, total, paidAmount, due
+            );
 
             if (customerId > 0 && due > 0.000001) {
 
