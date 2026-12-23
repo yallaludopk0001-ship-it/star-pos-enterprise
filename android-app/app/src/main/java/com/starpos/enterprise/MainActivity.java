@@ -123,8 +123,14 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
-        addButton("BRANCH & WAREHOUSE", v ->
-            showMessage("Warehouse"));
+        // BRANCH & WAREHOUSE
+        addButton("BRANCH & WAREHOUSE", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                BranchWarehouseActivity.class
+            );
+            startActivity(intent);
+        });
 
         scrollView.addView(layout);
 

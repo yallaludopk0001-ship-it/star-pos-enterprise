@@ -15,6 +15,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".BranchWarehouseActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".SupplierActivity"
             android:exported="false" />
 

@@ -148,9 +148,9 @@ public class DriveBackupRestorer {
 
         try {
 
-            if (db.getVersion() != 5) {
+            if (db.getVersion() < 5 || db.getVersion() > 8) {
                 throw new IOException(
-                        "Database Version 5 is required."
+                        "Database Version 5 to 8 is required."
                 );
             }
 

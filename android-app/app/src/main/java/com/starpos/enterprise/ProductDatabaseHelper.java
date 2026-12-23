@@ -18,7 +18,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 7;
+    private static final int DB_VERSION = 8;
 
     private final Context appContext;
 
@@ -38,6 +38,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createSalesTables(db);
         createPurchaseTables(db);
         createCustomerTables(db);
+        WarehouseManager.createTables(db);
     }
 
     private void createProductsTable(SQLiteDatabase db) {
@@ -150,6 +151,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createSalesTables(db);
         createPurchaseTables(db);
         createCustomerTables(db);
+        WarehouseManager.createTables(db);
 
         updateProductCounterFromExistingProducts(db);
     }
@@ -494,7 +496,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             values.put("item_type", "STANDARD");
             values.put("barcode_type", "CODE128");
 
-            db.insertOrThrow("products", null, values);
+            long productId = db.insertOrThrow("products", null, values);
+            WarehouseManager.creditDefault(db, productId, quantity);
 
             generatedCode = sku;
             db.setTransactionSuccessful();
@@ -557,6 +560,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             values.put("barcode_type", "CODE128");
 
             id = db.insertOrThrow("products", null, values);
+            WarehouseManager.creditDefault(db, id, quantity);
 
             ProductCodeManager.syncCounterWithManualCode(db, sku);
 
@@ -645,9 +649,11 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         values.put("min_stock", minStock);
 
         int result;
+        SQLiteDatabase db = getWritableDatabase();
+        double oldQuantity = getProductQuantity(db, id);
 
         try {
-            result = getWritableDatabase().update(
+            result = db.update(
                 "products",
                 values,
                 "id = ?",
@@ -659,10 +665,25 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         }
 
         if (result > 0) {
+            WarehouseManager.adjustDefaultForDelta(
+                db, id, quantity - oldQuantity
+            );
             requestAutomaticBackup();
         }
 
         return result;
+    }
+
+    private double getProductQuantity(SQLiteDatabase db, long productId) {
+        Cursor c = db.rawQuery(
+            "SELECT quantity FROM products WHERE id = ? LIMIT 1",
+            new String[]{String.valueOf(productId)}
+        );
+        try {
+            return c.moveToFirst() ? c.getDouble(0) : 0;
+        } finally {
+            c.close();
+        }
     }
 
     public synchronized int updateQuantity(
@@ -678,9 +699,11 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         values.put("quantity", newQuantity);
 
         int result;
+        SQLiteDatabase db = getWritableDatabase();
+        double oldQuantity = getProductQuantity(db, productId);
 
         try {
-            result = getWritableDatabase().update(
+            result = db.update(
                 "products",
                 values,
                 "id = ?",
@@ -692,6 +715,9 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         }
 
         if (result > 0) {
+            WarehouseManager.adjustDefaultForDelta(
+                db, productId, newQuantity - oldQuantity
+            );
             requestAutomaticBackup();
         }
 
@@ -728,6 +754,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         );
 
         if (result > 0) {
+            WarehouseManager.deleteProductStock(db, id);
             requestAutomaticBackup();
         }
 
@@ -1342,6 +1369,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 if (updated != 1) {
                     throw new IllegalStateException("Stock update failed");
                 }
+
+                WarehouseManager.creditDefault(
+                    db, item.productId, item.quantity
+                );
             }
 
             if (due > 0.000001) {
@@ -2118,6 +2149,10 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 } finally {
                     changedCursor.close();
                 }
+
+                WarehouseManager.debitFromWarehouses(
+                    db, item.productId, item.quantity
+                );
             }
 
             if (customerId > 0 && due > 0.000001) {
