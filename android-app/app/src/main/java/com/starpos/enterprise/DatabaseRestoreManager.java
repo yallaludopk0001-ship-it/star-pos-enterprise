@@ -358,9 +358,9 @@ public class DatabaseRestoreManager {
         try {
 
             if (db.getVersion() < REQUIRED_DB_VERSION ||
-                    db.getVersion() > 8) {
+                    db.getVersion() > 9) {
                 throw new IOException(
-                        "Database Version 5 to 8 is required."
+                        "Database Version 5 to 9 is required."
                 );
             }
 

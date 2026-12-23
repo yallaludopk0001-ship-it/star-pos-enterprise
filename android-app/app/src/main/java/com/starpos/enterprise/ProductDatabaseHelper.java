@@ -18,7 +18,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 8;
+    private static final int DB_VERSION = 9;
 
     private final Context appContext;
 
@@ -39,6 +39,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createPurchaseTables(db);
         createCustomerTables(db);
         WarehouseManager.createTables(db);
+        InventoryManager.createTables(db);
     }
 
     private void createProductsTable(SQLiteDatabase db) {
@@ -152,6 +153,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         createPurchaseTables(db);
         createCustomerTables(db);
         WarehouseManager.createTables(db);
+        InventoryManager.createTables(db);
 
         updateProductCounterFromExistingProducts(db);
     }
@@ -420,6 +422,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         double salePrice;
         double lineTotal;
         double profit;
+        double stockBefore;
     }
 
     private static class PreparedPurchaseItem {
@@ -468,6 +471,20 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         double quantity,
         double minStock
     ) {
+        return addProductAuto(
+            name, purchasePrice, salePrice, quantity, minStock, null, 1
+        );
+    }
+
+    public synchronized String addProductAuto(
+        String name,
+        double purchasePrice,
+        double salePrice,
+        double quantity,
+        double minStock,
+        String barcode,
+        double packSize
+    ) {
 
         if (!isValidProduct(
             name, purchasePrice, salePrice, quantity, minStock
@@ -490,14 +507,21 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             values.put("sale_price", salePrice);
             values.put("quantity", quantity);
             values.put("min_stock", minStock);
-            values.put("pack_size", 1);
+            values.put("pack_size", packSize > 0 ? packSize : 1);
             values.put("retail_price", salePrice);
             values.put("tax_mode", "EXCLUDED");
             values.put("item_type", "STANDARD");
             values.put("barcode_type", "CODE128");
 
+            if (barcode != null && !barcode.trim().isEmpty()) {
+                values.put("barcode", barcode.trim());
+            }
+
             long productId = db.insertOrThrow("products", null, values);
             WarehouseManager.creditDefault(db, productId, quantity);
+            InventoryManager.recordOpening(
+                db, productId, sku, name.trim(), quantity
+            );
 
             generatedCode = sku;
             db.setTransactionSuccessful();
@@ -561,6 +585,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
             id = db.insertOrThrow("products", null, values);
             WarehouseManager.creditDefault(db, id, quantity);
+            InventoryManager.recordOpening(db, id, sku, name.trim(), quantity);
 
             ProductCodeManager.syncCounterWithManualCode(db, sku);
 
@@ -648,26 +673,99 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         values.put("quantity", quantity);
         values.put("min_stock", minStock);
 
-        int result;
+        int result = 0;
         SQLiteDatabase db = getWritableDatabase();
-        double oldQuantity = getProductQuantity(db, id);
+
+        db.beginTransaction();
 
         try {
+            double oldQuantity = getProductQuantity(db, id);
+            String[] info = getProductInfo(db, id);
+
             result = db.update(
                 "products",
                 values,
                 "id = ?",
                 new String[]{String.valueOf(id)}
             );
+
+            if (result > 0) {
+                double delta = quantity - oldQuantity;
+
+                WarehouseManager.adjustDefaultForDelta(db, id, delta);
+
+                if (Math.abs(delta) > 0.000001) {
+                    InventoryManager.recordEdit(
+                        db, id, info[0], info[1], delta,
+                        oldQuantity, quantity
+                    );
+                }
+            }
+
+            db.setTransactionSuccessful();
+
         } catch (Exception e) {
             Log.e(TAG, "Product update failed", e);
-            return 0;
+            result = 0;
+
+        } finally {
+            db.endTransaction();
         }
 
         if (result > 0) {
-            WarehouseManager.adjustDefaultForDelta(
-                db, id, quantity - oldQuantity
-            );
+            requestAutomaticBackup();
+        }
+
+        return result;
+    }
+
+    private String[] getProductInfo(SQLiteDatabase db, long productId) {
+        Cursor c = db.rawQuery(
+            "SELECT sku, name FROM products WHERE id = ? LIMIT 1",
+            new String[]{String.valueOf(productId)}
+        );
+        try {
+            if (c.moveToFirst()) {
+                return new String[]{c.getString(0), c.getString(1)};
+            }
+            return new String[]{"", ""};
+        } finally {
+            c.close();
+        }
+    }
+
+    /**
+     * Updates catalog details that are not part of the stock transaction
+     * (barcode and pack size). Stock quantity is untouched here.
+     */
+    public synchronized int updateProductDetails(
+        int id,
+        String barcode,
+        double packSize
+    ) {
+
+        if (id <= 0) {
+            return 0;
+        }
+
+        ContentValues values = new ContentValues();
+
+        if (barcode != null && !barcode.trim().isEmpty()) {
+            values.put("barcode", barcode.trim());
+        } else {
+            values.putNull("barcode");
+        }
+
+        values.put("pack_size", packSize > 0 ? packSize : 1);
+
+        int result = getWritableDatabase().update(
+            "products",
+            values,
+            "id = ?",
+            new String[]{String.valueOf(id)}
+        );
+
+        if (result > 0) {
             requestAutomaticBackup();
         }
 
@@ -698,26 +796,49 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         ContentValues values = new ContentValues();
         values.put("quantity", newQuantity);
 
-        int result;
+        int result = 0;
         SQLiteDatabase db = getWritableDatabase();
-        double oldQuantity = getProductQuantity(db, productId);
+
+        db.beginTransaction();
 
         try {
+            double oldQuantity = getProductQuantity(db, productId);
+            String[] info = getProductInfo(db, productId);
+
             result = db.update(
                 "products",
                 values,
                 "id = ?",
                 new String[]{String.valueOf(productId)}
             );
+
+            if (result > 0) {
+                double delta = newQuantity - oldQuantity;
+
+                WarehouseManager.adjustDefaultForDelta(
+                    db, productId, delta
+                );
+
+                if (Math.abs(delta) > 0.000001) {
+                    InventoryManager.recordAdjustment(
+                        db, productId, info[0], info[1], delta,
+                        oldQuantity, newQuantity,
+                        "Data Correction", "Manual stock update"
+                    );
+                }
+            }
+
+            db.setTransactionSuccessful();
+
         } catch (Exception e) {
             Log.e(TAG, "Stock update failed", e);
-            return 0;
+            result = 0;
+
+        } finally {
+            db.endTransaction();
         }
 
         if (result > 0) {
-            WarehouseManager.adjustDefaultForDelta(
-                db, productId, newQuantity - oldQuantity
-            );
             requestAutomaticBackup();
         }
 
@@ -747,14 +868,37 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             cursor.close();
         }
 
-        int result = db.delete(
-            "products",
-            "id = ?",
-            new String[]{String.valueOf(id)}
-        );
+        int result = 0;
+        db.beginTransaction();
+
+        try {
+            double stock = getProductQuantity(db, id);
+            String[] info = getProductInfo(db, id);
+
+            result = db.delete(
+                "products",
+                "id = ?",
+                new String[]{String.valueOf(id)}
+            );
+
+            if (result > 0) {
+                InventoryManager.recordDelete(
+                    db, id, info[0], info[1], stock
+                );
+                WarehouseManager.deleteProductStock(db, id);
+            }
+
+            db.setTransactionSuccessful();
+
+        } catch (Exception e) {
+            Log.e(TAG, "Product delete failed", e);
+            result = 0;
+
+        } finally {
+            db.endTransaction();
+        }
 
         if (result > 0) {
-            WarehouseManager.deleteProductStock(db, id);
             requestAutomaticBackup();
         }
 
@@ -1372,6 +1516,12 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
                 WarehouseManager.creditDefault(
                     db, item.productId, item.quantity
+                );
+
+                InventoryManager.recordPurchase(
+                    db, item.productId, item.sku, item.name,
+                    item.quantity, oldQuantity, newQuantity,
+                    purchaseNumber
                 );
             }
 
@@ -2056,6 +2206,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     preparedItem.salePrice = salePrice;
                     preparedItem.lineTotal = lineTotal;
                     preparedItem.profit = lineProfit;
+                    preparedItem.stockBefore = stock;
 
                     prepared.add(preparedItem);
 
@@ -2152,6 +2303,13 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
                 WarehouseManager.debitFromWarehouses(
                     db, item.productId, item.quantity
+                );
+
+                InventoryManager.recordSale(
+                    db, item.productId, item.sku, item.name,
+                    item.quantity, item.stockBefore,
+                    item.stockBefore - item.quantity,
+                    invoiceNumber
                 );
             }
 

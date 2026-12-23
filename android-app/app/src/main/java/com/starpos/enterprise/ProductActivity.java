@@ -9,6 +9,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
 import android.database.Cursor;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.Editable;
 
@@ -17,6 +18,7 @@ public class ProductActivity extends Activity {
     ProductDatabaseHelper database;
 
     EditText sku, name, purchase, sale, quantity, minStock, search;
+    EditText barcode, packSize;
     LinearLayout productList;
 
     @Override
@@ -73,6 +75,13 @@ public class ProductActivity extends Activity {
         sale = addInput(layout, "Sale Price");
         quantity = addInput(layout, "Opening Stock");
         minStock = addInput(layout, "Minimum Stock Alert");
+        barcode = addInput(layout, "Barcode (optional)");
+        barcode.setInputType(InputType.TYPE_CLASS_NUMBER);
+        packSize = addInput(layout, "Pack Size (default 1)");
+        packSize.setInputType(
+            InputType.TYPE_CLASS_NUMBER |
+            InputType.TYPE_NUMBER_FLAG_DECIMAL
+        );
 
         Button add = new Button(this);
         add.setText("ADD PRODUCT");
@@ -135,8 +144,22 @@ public class ProductActivity extends Activity {
                 return;
             }
 
+            String barcodeValue = barcode.getText().toString().trim();
+
+            double pack = 1;
+            String packText = packSize.getText().toString().trim();
+            if (!packText.isEmpty()) {
+                pack = Double.parseDouble(packText);
+            }
+            if (pack <= 0) {
+                Toast.makeText(this, "Pack size must be greater than 0",
+                    Toast.LENGTH_SHORT).show();
+                return;
+            }
+
             String code = database.addProductAuto(
-                productName, pp, sp, stock, minimum
+                productName, pp, sp, stock, minimum,
+                barcodeValue, pack
             );
 
             if (code == null) {
@@ -154,6 +177,8 @@ public class ProductActivity extends Activity {
             sale.setText("");
             quantity.setText("");
             minStock.setText("");
+            barcode.setText("");
+            packSize.setText("");
 
             updateNextCode();
             loadProducts(search.getText().toString());
@@ -189,15 +214,6 @@ public class ProductActivity extends Activity {
                     cursor.getColumnIndexOrThrow("name")
                 );
 
-                String query = keyword.trim().toLowerCase();
-
-                if (!code.toLowerCase().contains(query)
-                    && !productName.toLowerCase().contains(query)) {
-                    continue;
-                }
-
-                found++;
-
                 int stock = cursor.getInt(
                     cursor.getColumnIndexOrThrow("quantity")
                 );
@@ -206,12 +222,36 @@ public class ProductActivity extends Activity {
                     cursor.getColumnIndexOrThrow("sale_price")
                 );
 
+                String barcodeValue = cursor.getString(
+                    cursor.getColumnIndexOrThrow("barcode")
+                );
+
+                double packValue = cursor.getDouble(
+                    cursor.getColumnIndexOrThrow("pack_size")
+                );
+
+                String query = keyword.trim().toLowerCase();
+
+                if (!code.toLowerCase().contains(query)
+                    && !productName.toLowerCase().contains(query)
+                    && (barcodeValue == null
+                        || !barcodeValue.toLowerCase().contains(query))) {
+                    continue;
+                }
+
+                found++;
+
                 TextView row = new TextView(this);
 
                 row.setText(
                     code + " - " + productName
                     + "\nStock: " + stock
                     + " | Sale Price: Rs. " + price
+                    + "\nBarcode: "
+                    + (barcodeValue == null || barcodeValue.isEmpty()
+                        ? "-" : barcodeValue)
+                    + " | Pack: "
+                    + (packValue <= 0 ? 1 : packValue)
                     + "\nTap to Manage"
                 );
 
@@ -282,6 +322,18 @@ public class ProductActivity extends Activity {
             cursor.getColumnIndexOrThrow("min_stock")
         );
 
+        String oldBarcode = cursor.getString(
+            cursor.getColumnIndexOrThrow("barcode")
+        );
+
+        double oldPackSize = cursor.getDouble(
+            cursor.getColumnIndexOrThrow("pack_size")
+        );
+
+        if (oldPackSize <= 0) {
+            oldPackSize = 1;
+        }
+
         cursor.close();
 
         LinearLayout form = new LinearLayout(this);
@@ -307,6 +359,12 @@ public class ProductActivity extends Activity {
 
         EditText editMinimum = addInput(form, "Minimum Stock");
         editMinimum.setText(String.valueOf(oldMinimum));
+
+        EditText editBarcode = addInput(form, "Barcode (optional)");
+        editBarcode.setText(oldBarcode == null ? "" : oldBarcode);
+
+        EditText editPackSize = addInput(form, "Pack Size");
+        editPackSize.setText(String.valueOf(oldPackSize));
 
         ScrollView dialogScroll = new ScrollView(this);
         dialogScroll.addView(form);
@@ -354,6 +412,32 @@ public class ProductActivity extends Activity {
                     );
 
                     if (result > 0) {
+
+                        double pack = 1;
+                        String packText = editPackSize.getText()
+                            .toString().trim();
+
+                        if (!packText.isEmpty()) {
+                            try {
+                                pack = Double.parseDouble(packText);
+                            } catch (NumberFormatException e) {
+                                pack = 0;
+                            }
+                        }
+
+                        if (pack <= 0) {
+                            Toast.makeText(this,
+                                "Pack size must be greater than 0",
+                                Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+
+                        database.updateProductDetails(
+                            id,
+                            editBarcode.getText().toString(),
+                            pack
+                        );
+
                         Toast.makeText(this, "Product Updated",
                             Toast.LENGTH_SHORT).show();
 

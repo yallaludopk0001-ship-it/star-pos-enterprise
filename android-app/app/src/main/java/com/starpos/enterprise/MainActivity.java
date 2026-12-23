@@ -81,6 +81,15 @@ public class MainActivity extends Activity {
             startActivity(intent);
         });
 
+        // INVENTORY MANAGEMENT
+        addButton("INVENTORY MANAGEMENT", v -> {
+            Intent intent = new Intent(
+                MainActivity.this,
+                InventoryActivity.class
+            );
+            startActivity(intent);
+        });
+
         addButton("SALES HISTORY", v -> {
             Intent intent = new Intent(
                 MainActivity.this,
