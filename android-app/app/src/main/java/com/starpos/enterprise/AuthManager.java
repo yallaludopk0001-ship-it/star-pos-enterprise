@@ -37,11 +37,19 @@ public class AuthManager {
     // =====================================================
 
     public boolean isSuperAdminConfigured(SQLiteDatabase db) {
-        Cursor c = db.rawQuery("SELECT COUNT(*) FROM super_admin", null);
+        Cursor c = null;
         try {
+            c = db.rawQuery("SELECT COUNT(*) FROM super_admin", null);
             return c.moveToFirst() && c.getInt(0) > 0;
+        } catch (android.database.SQLiteException e) {
+            // The local super_admin table is created by the central-server
+            // bootstrap flow. On a fresh install it does not exist yet, so
+            // the Super Admin is not configured.
+            return false;
         } finally {
-            c.close();
+            if (c != null) {
+                c.close();
+            }
         }
     }
 

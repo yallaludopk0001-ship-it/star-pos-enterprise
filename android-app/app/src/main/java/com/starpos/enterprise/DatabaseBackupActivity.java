@@ -844,10 +844,10 @@ public class DatabaseBackupActivity extends Activity {
             cursor.close();
             cursor = null;
 
-            if (version < REQUIRED_DB_VERSION || version > 10) {
+            if (version < REQUIRED_DB_VERSION || version > 12) {
 
                 return "Wrong database version. Required: " +
-                        REQUIRED_DB_VERSION + " to 10" +
+                        REQUIRED_DB_VERSION + " to 12" +
                         ", Found: " + version;
             }
 

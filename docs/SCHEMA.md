@@ -6,7 +6,7 @@ Two SQLite databases, no table duplication between them:
 2. **Central server database** (`starpos_server.db`) - platform API only
    (DDL: `backend/schema.sql`).
 
-## Local app database (version 10)
+## Local app database (version 12)
 
 ### Existing POS tables (unchanged)
 `products`, `product_code_counter`, `sales`, `sale_items`,
