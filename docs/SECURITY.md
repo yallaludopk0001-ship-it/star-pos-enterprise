@@ -103,7 +103,7 @@
 - The Android sync client only accepts `https://` server URLs
   (`http://localhost` and `http://10.0.2.2` are allowed for development only).
 - The server must be deployed behind HTTPS (reverse proxy + certificate).
-- Android manifest: `android:usesCleartextTraffic="false"`.
+- Android manifests currently set `android:usesCleartextTraffic="true"` for local development testing only. For production, revert to `"false"` and use HTTPS.
 
 ## 9. What is NOT protected (honest limits)
 
