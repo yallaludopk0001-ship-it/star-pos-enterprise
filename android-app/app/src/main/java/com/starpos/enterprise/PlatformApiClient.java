@@ -135,6 +135,42 @@ public class PlatformApiClient {
         }
     }
 
+    /** Change the authenticated Super Admin's username and password.
+     *  Requires the current password before making changes.
+     *  Hashes the new password securely using PBKDF2.
+     *  Invalidates all other SUPER_ADMIN sessions after change.
+     *
+     * @param serverUrl  Server base URL (e.g. http://127.0.0.1:8000)
+     * @param oldPassword Current password (required for verification)
+     * @param newUsername New username (or null to keep current)
+     * @param newPassword New password (6+ characters, or null to keep current)
+     * @return Result with success/failure and message
+     */
+    public Result changePassword(
+        String serverUrl,
+        String oldPassword,
+        String newUsername,
+        String newPassword,
+        String token
+    ) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("old_password", oldPassword);
+            if (newUsername != null && !newUsername.isEmpty()) {
+                body.put("new_username", newUsername);
+            }
+            if (newPassword != null && !newPassword.isEmpty()) {
+                body.put("new_password", newPassword);
+            }
+            String authHeader = token != null && !token.isEmpty() ? "Bearer " + token : null;
+            return request(
+                "POST", serverUrl, "/api/superadmin/password", body, authHeader
+            );
+        } catch (Exception e) {
+            return failure("Change password error: " + e.getMessage());
+        }
+    }
+
     // =====================================================
     // HTTP
     // =====================================================

@@ -399,6 +399,86 @@ public class AuthManager {
         );
     }
 
+    /**
+     * Change the Super Admin username and password.
+     * Requires the current password to be provided for verification.
+     * Updates the existing Super Admin record (id=1) with new credentials.
+     * Invalidates all local sessions after the change.
+     *
+     * @param db               SQLiteDatabase instance
+     * @param currentPassword  The existing Super Admin password (for verification)
+     * @param newUsername      The new username (3+ characters)
+     * @param newPassword      The new password (6+ characters)
+     * @return Error message if failed, null if successful
+     */
+    public String changeSuperAdminCredentials(
+        SQLiteDatabase db,
+        String currentPassword,
+        String newUsername,
+        String newPassword
+    ) {
+        // Validate new username
+        if (newUsername == null || newUsername.trim().length() < 3) {
+            return "Username must be at least 3 characters";
+        }
+
+        // Validate new password
+        if (newPassword == null || newPassword.length() < 6) {
+            return "Password must be at least 6 characters";
+        }
+
+        // Read current Super Admin record
+        Cursor c = db.rawQuery(
+            "SELECT password_hash, salt FROM super_admin WHERE id = 1 LIMIT 1",
+            null
+        );
+
+        String newHash = null;
+        String newSalt = null;
+
+        try {
+            if (!c.moveToFirst()) {
+                return "Super Admin account not found";
+            }
+
+            // Verify current password
+            String currentHash = c.getString(0);
+            String currentSalt = c.getString(1);
+
+            if (!PasswordHasher.verify(currentPassword, currentHash, currentSalt)) {
+                return "Current password is incorrect";
+            }
+
+            // Generate new password hash
+            newSalt = PasswordHasher.newSalt();
+            newHash = PasswordHasher.hash(newPassword, newSalt);
+
+            // Update the existing Super Admin record (id=1 only)
+            String now = ActivityLogger.now();
+            db.execSQL(
+                "UPDATE super_admin SET username = ?, password_hash = ?, salt = ?, updated_at = ? WHERE id = 1",
+                new Object[]{
+                    newUsername.trim(), newHash, newSalt, now
+                }
+            );
+
+            // Invalidate all existing local sessions for Super Admin
+            SessionManager.revokeAllByPrincipalType(
+                db, SessionManager.PRINCIPAL_SUPER_ADMIN
+            );
+
+            // Clear the saved token so the user must re-authenticate
+            saveToken(db, null);
+
+            return null; // Success
+
+        } finally {
+            if (c != null) {
+                c.close();
+            }
+        }
+    }
+
     // =====================================================
     // CURRENT SESSION
     // =====================================================

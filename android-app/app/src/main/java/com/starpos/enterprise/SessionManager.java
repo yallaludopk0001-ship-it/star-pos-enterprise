@@ -139,4 +139,18 @@ public final class SessionManager {
             new String[]{String.valueOf(System.currentTimeMillis())}
         );
     }
+
+    /** Revokes all sessions for the given principal type. */
+    public static void revokeAllByPrincipalType(
+        SQLiteDatabase db,
+        String principalType
+    ) {
+        ContentValues values = new ContentValues();
+        values.put("revoked", 1);
+        db.update(
+            "sessions", values,
+            "principal_type = ?",
+            new String[]{principalType}
+        );
+    }
 }

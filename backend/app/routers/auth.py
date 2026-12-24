@@ -12,8 +12,12 @@ from ..deps import (
     current_principal,
     get_db,
     normalize_role,
+    require_super_admin,
+    require_admin,
+    require_employee,
+    require_business,
 )
-from ..schemas import LoginRequest, SetupRequest
+from ..schemas import LoginRequest, SetupRequest, ChangeSuperAdminCredentialsRequest
 from ..security import (
     SESSION_HOURS,
     hash_token,
@@ -398,3 +402,74 @@ def me(principal=Depends(current_principal)):
         "app_type": principal.get("app_type", ""),
         "permissions": sorted(principal["permissions"]),
     }
+
+@router.post("/superadmin/change-credentials")
+def change_super_admin_credentials(
+    request: ChangeSuperAdminCredentialsRequest,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    """
+    Change the Super Admin username and password.
+    
+    Requires authentication as Super Admin.
+    Verifies the current password before allowing changes.
+    Updates the existing super_admin record (id=1).
+    Revokes all existing sessions after successful change.
+    
+    Returns success or error message.
+    """
+    import hashlib
+    import secrets
+    
+    # The current super_admin record (id=1)
+    admin_row = connection.execute(
+        "SELECT id, username, password_hash, salt FROM super_admin WHERE id = 1 LIMIT 1"
+    ).fetchone()
+    
+    if not admin_row:
+        raise HTTPException(
+            status_code=404,
+            detail="Super Admin account not found",
+        )
+    
+    # Verify current password using the existing verify_password function
+    from ..security import verify_password
+    
+    if not verify_password(
+        request.current_password,
+        admin_row["salt"],
+        admin_row["password_hash"]
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Current password is incorrect",
+        )
+    
+    # Generate new salt and hash the new password
+    # Use the same PBKDF2 implementation as the backend
+    salt = new_salt()
+    password_hash = hash_password(request.new_password, salt)
+    
+    # Update the existing Super Admin record (id=1 only)
+    connection.execute(
+        "UPDATE super_admin SET username = ?, password_hash = ?, salt = ?, updated_at = ? WHERE id = 1",
+        (
+            request.new_username.strip(),
+            password_hash,
+            salt,
+            int(time.time()),
+        ),
+    )
+    connection.commit()
+    
+    # Revoke all existing Super Admin sessions
+    connection.execute(
+        "UPDATE sessions SET revoked = 1 WHERE principal_type = 'SUPER_ADMIN'",
+    )
+    connection.commit()
+    
+    # Also revoke all tokens by hashing and checking (optional, but ensure clean state)
+    # We'll just mark sessions as revoked
+    
+    return {"message": "Super Admin credentials updated successfully"}

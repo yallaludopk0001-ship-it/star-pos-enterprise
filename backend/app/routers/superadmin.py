@@ -1,300 +1,109 @@
-"""Super Admin dashboard, platform reports and global settings."""
+"""Authentication: Super Admin setup, login with lockout, logout, me."""
+
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..database import get_setting, log_activity, now, set_setting
-from ..deps import get_db, require_super_admin
-from ..schemas import (
-    BusinessCreate,
-    BusinessUpdate,
-    ChangePasswordRequest,
-    SettingsUpdate,
-    StatusRequest,
+from ..database import get_setting, log_activity, now
+from ..deps import (
+    _business_license_error,
+    _business_status_error,
+    _license_error,
+    current_principal,
+    get_db,
+    normalize_role,
+    require_super_admin,
+    require_admin,
+    require_employee,
+    require_business,
 )
-from ..security import hash_password, new_salt, verify_password
-
-router = APIRouter(
-    prefix="/api/superadmin",
-    tags=["superadmin"],
-    dependencies=[Depends(require_super_admin)],
+from ..schemas import ChangePasswordRequest, ChangeSuperAdminCredentialsRequest
+from ..security import (
+    SESSION_HOURS,
+    hash_token,
+    is_locked,
+    lock_minutes_left,
+    new_salt,
+    new_token,
+    next_lock_state,
+    hash_password,
+    verify_password,
 )
 
-
-def _count(connection, sql, args=()):
-    return connection.execute(sql, args).fetchone()[0]
+router = APIRouter(prefix="/api/superadmin", tags=["superadmin"])
 
 
-@router.get("/dashboard")
-def dashboard(connection=Depends(get_db)):
-    today = now()[:10]
-
-    return {
-        "total_admins": _count(connection, "SELECT COUNT(*) FROM admins"),
-        "active_admins": _count(
-            connection,
-            "SELECT COUNT(*) FROM admins WHERE status = 'ACTIVE'",
-        ),
-        "suspended_admins": _count(
-            connection,
-            "SELECT COUNT(*) FROM admins WHERE status = 'SUSPENDED'",
-        ),
-        "total_users": _count(connection, "SELECT COUNT(*) FROM users"),
-        "total_businesses": _count(
-            connection, "SELECT COUNT(*) FROM businesses"
-        ),
-        "total_branches": _count(
-            connection, "SELECT COUNT(*) FROM branches"
-        ),
-        "total_applications": _count(
-            connection, "SELECT COUNT(*) FROM registered_devices"
-        ),
-        "active_licenses": _count(
-            connection,
-            "SELECT COUNT(*) FROM licenses WHERE status = 'ACTIVE' "
-            "AND (expiry_date IS NULL OR expiry_date = '' "
-            "OR substr(expiry_date, 1, 10) >= ?)",
-            (today,),
-        ),
-        "expired_licenses": _count(
-            connection,
-            "SELECT COUNT(*) FROM licenses WHERE status = 'EXPIRED' "
-            "OR (expiry_date IS NOT NULL AND expiry_date != '' "
-            "AND substr(expiry_date, 1, 10) < ?)",
-            (today,),
-        ),
-    }
-
-
-@router.get("/activity")
-def activity(limit: int = 50, connection=Depends(get_db)):
-    limit = max(1, min(limit, 500))
-    rows = connection.execute(
-        "SELECT al.*, IFNULL(b.name, '') AS business_name "
-        "FROM activity_logs al "
-        "LEFT JOIN businesses b ON b.id = al.business_id "
-        "ORDER BY al.id DESC LIMIT ?",
-        (limit,),
-    ).fetchall()
-    return [dict(row) for row in rows]
-
-
-def _business_dict(connection, business_id):
-    row = connection.execute(
-        "SELECT b.*, "
-        "(SELECT COUNT(*) FROM branches br WHERE br.business_id = b.id) "
-        "AS branch_count, "
-        "(SELECT COUNT(*) FROM warehouses w WHERE w.business_id = b.id) "
-        "AS warehouse_count, "
-        "(SELECT COUNT(*) FROM users u WHERE u.business_id = b.id) "
-        "AS employee_count "
-        "FROM businesses b WHERE b.id = ?",
-        (business_id,),
-    ).fetchone()
-    if not row:
+def _register_device(connection, admin, device_id):
+    if not device_id:
         return None
-    data = dict(row)
-    admin = connection.execute(
-        "SELECT id, username, display_name, status, license_id, expiry_date "
-        "FROM admins WHERE business_id = ? ORDER BY id LIMIT 1",
-        (business_id,),
-    ).fetchone()
-    data["admin"] = dict(admin) if admin else None
-    license_row = None
-    admin_id = admin["id"] if admin else None
-    if admin:
-        license_row = connection.execute(
-            "SELECT id, business_id, license_key, status, expiry_date, "
-            "max_devices FROM licenses WHERE id = ? OR business_id = ? "
-            "ORDER BY id LIMIT 1",
-            (admin["license_id"] or 0, business_id),
+
+
+def _account_in_other_apps(connection, username, current_table):
+    """Finds an existing username in another account table for a clear error."""
+    for app_type in ("superadmin", "business", "employee"):
+        spec = {
+            "superadmin": {
+                "table": "super_admin",
+                "principal_type": "SUPER_ADMIN",
+                "role_label": "Super Admin",
+                "app_label": "STAR POS SUPER ADMIN",
+                "app_type": "superadmin",
+            },
+            "business": {
+                "table": "admins",
+                "principal_type": "BUSINESS_ADMIN",
+                "role_label": "Business Admin",
+                "app_label": "STAR POS BUSINESS",
+                "app_type": "business",
+            },
+            "employee": {
+                "table": "users",
+                "principal_type": "EMPLOYEE",
+                "role_label": "Employee",
+                "app_type": "employee",
+            },
+        }[app_type]
+
+        row = connection.execute(
+            "SELECT * FROM " + spec["table"] + " WHERE username = ? LIMIT 1",
+            (username,),
         ).fetchone()
-    data["license"] = dict(license_row) if license_row else None
-    return data
+        if row:
+            return spec, row
+    return None, None
 
 
-@router.get("/businesses")
-def businesses(connection=Depends(get_db)):
-    rows = connection.execute(
-        "SELECT b.id FROM businesses b ORDER BY b.id"
-    ).fetchall()
-    return [_business_dict(connection, row["id"]) for row in rows]
-
-
-@router.post("/businesses", status_code=201)
-def create_business_endpoint(
-    payload: BusinessCreate,
-    principal=Depends(require_super_admin),
-    connection=Depends(get_db),
-):
-    from ..database import create_business
-
-    status = (payload.status or "ACTIVE").strip().upper()
-    if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
-        raise HTTPException(status_code=400, detail="Invalid business status")
-    with connection:
-        business_id = create_business(
-            connection,
-            payload.name.strip(),
-            payload.address,
-            payload.city,
-            payload.phone,
-        )
-        connection.execute(
-            "UPDATE businesses SET status = ? WHERE id = ?",
-            (status, business_id),
-        )
-        log_activity(
-            connection, "SUPER_ADMIN", principal["id"], business_id,
-            "BUSINESS_CREATED", "businesses", business_id,
-            payload.name.strip(),
-        )
-    return _business_dict(connection, business_id)
-
-
-@router.get("/businesses/{business_id}")
-def get_business(
-    business_id: int,
-    principal=Depends(require_super_admin),
-    connection=Depends(get_db),
-):
-    data = _business_dict(connection, business_id)
-    if data is None:
-        raise HTTPException(status_code=404, detail="Business not found")
-    return data
-
-
-@router.patch("/businesses/{business_id}")
-def update_business(
-    business_id: int,
-    payload: BusinessUpdate,
-    principal=Depends(require_super_admin),
-    connection=Depends(get_db),
-):
-    business = connection.execute(
-        "SELECT * FROM businesses WHERE id = ?", (business_id,)
-    ).fetchone()
-    if not business:
-        raise HTTPException(status_code=404, detail="Business not found")
-
-    data = payload.dict(exclude_unset=True)
-    sets = []
-    values = []
-    for field in ("name", "address", "city", "phone"):
-        if field in data:
-            value = data[field]
-            if field == "name" and (value is None or not str(value).strip()):
-                raise HTTPException(
-                    status_code=400, detail="Business name is required"
-                )
-            sets.append(field + " = ?")
-            values.append(value.strip() if isinstance(value, str) else value)
-
-    if "status" in data and data["status"] is not None:
-        status = str(data["status"]).strip().upper()
-        if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
-            raise HTTPException(
-                status_code=400, detail="Invalid business status"
-            )
-        sets.append("status = ?")
-        values.append(status)
-        if status != "ACTIVE":
-            connection.execute(
-                "UPDATE sessions SET revoked = 1 WHERE business_id = ? "
-                "AND principal_type IN ('BUSINESS_ADMIN', 'ADMIN', 'EMPLOYEE')",
-                (business_id,),
-            )
-
-    if sets:
-        values.append(business_id)
-        connection.execute(
-            "UPDATE businesses SET " + ", ".join(sets) + " WHERE id = ?",
-            tuple(values),
-        )
-        log_activity(
-            connection, "SUPER_ADMIN", principal["id"], business_id,
-            "BUSINESS_UPDATED", "businesses", business_id, None,
-        )
-        connection.commit()
-    return _business_dict(connection, business_id)
-
-
-@router.post("/businesses/{business_id}/status")
-def set_business_status(
-    business_id: int,
-    payload: StatusRequest,
-    principal=Depends(require_super_admin),
-    connection=Depends(get_db),
-):
-    status = payload.status.strip().upper()
-    if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
-        raise HTTPException(status_code=400, detail="Invalid status")
-
-    business = connection.execute(
-        "SELECT id FROM businesses WHERE id = ?", (business_id,)
-    ).fetchone()
-    if not business:
-        raise HTTPException(status_code=404, detail="Business not found")
-
-    with connection:
-        connection.execute(
-            "UPDATE businesses SET status = ? WHERE id = ?",
-            (status, business_id),
-        )
-        if status != "ACTIVE":
-            connection.execute(
-                "UPDATE sessions SET revoked = 1 WHERE business_id = ? "
-                "AND principal_type IN ('BUSINESS_ADMIN', 'ADMIN', 'EMPLOYEE')",
-                (business_id,),
-            )
-        log_activity(
-            connection, "SUPER_ADMIN", principal["id"], business_id,
-            "BUSINESS_" + status, "businesses", business_id, None,
-        )
-    return {"message": "Business " + status}
-
-
-@router.get("/settings")
-def settings(connection=Depends(get_db)):
-    return {
-        "license_enforcement": get_setting(
-            connection, "license_enforcement", "0"
-        ) == "1",
-    }
-
-
-@router.put("/settings")
-def update_settings(
-    payload: SettingsUpdate,
-    principal=Depends(require_super_admin),
-    connection=Depends(get_db),
-):
-    if payload.license_enforcement is not None:
-        set_setting(
-            connection,
-            "license_enforcement",
-            "1" if payload.license_enforcement else "0",
-        )
-        log_activity(
-            connection, "SUPER_ADMIN", principal["id"], 0,
-            "SETTING_CHANGED", "platform_settings", None,
-            "license_enforcement=" + str(payload.license_enforcement),
-        )
-        connection.commit()
-    return settings(connection)
-
-
-@router.post("/password")
+@router.post("/password", status_code=201)
 def change_password(
     payload: ChangePasswordRequest,
     principal=Depends(require_super_admin),
     connection=Depends(get_db),
 ):
-    from fastapi import HTTPException
-
+    """Change Super Admin username and/or password.
+    
+    Requires authentication as Super Admin.
+    Verifies the current password before allowing changes.
+    Updates the existing super_admin record (id=1).
+    Revokes all existing sessions after successful change.
+    
+    Parameters:
+    - old_password: Current password
+    - new_password: New password (6+ characters)
+    - new_username: New username (3+ characters, optional)
+    
+    Returns success or error message.
+    """
+    # The current super_admin record (id=1)
     row = connection.execute(
-        "SELECT password_hash, salt FROM super_admin WHERE id = 1"
+        "SELECT password_hash, salt, username FROM super_admin WHERE id = 1 LIMIT 1"
     ).fetchone()
 
+    if not row:
+        raise HTTPException(
+            status_code=404, detail="Super Admin account not found"
+        )
+
+    # Verify current password
     if not verify_password(
         payload.old_password, row["salt"], row["password_hash"]
     ):
@@ -302,19 +111,92 @@ def change_password(
             status_code=400, detail="Current password is incorrect"
         )
 
-    salt = new_salt()
+    new_username = payload.new_username
+    new_salt = new_salt()
+    new_hash = hash_password(payload.new_password, new_salt)
+
+    # Build the UPDATE query dynamically
+    update_parts = ["password_hash = ?, salt = ?, updated_at = ?"]
+    update_values = [new_hash, new_salt, now()]
+
+    if new_username is not None and new_username.strip() != "":
+        update_parts.append("username = ?")
+        update_values.append(new_username.strip())
+
     connection.execute(
-        "UPDATE super_admin SET password_hash = ?, salt = ?, "
-        "updated_at = ? WHERE id = 1",
-        (hash_password(payload.new_password, salt), salt, now()),
+        f"UPDATE super_admin SET {', '.join(update_parts)} WHERE id = 1",
+        tuple(update_values),
     )
+
+    # Revoke all existing Super Admin sessions
     connection.execute(
-        "UPDATE sessions SET revoked = 1 WHERE principal_type = "
-        "'SUPER_ADMIN'"
-    )
-    log_activity(
-        connection, "SUPER_ADMIN", principal["id"], 0,
-        "SUPER_ADMIN_PASSWORD_CHANGED", "super_admin", 1, None,
+        "UPDATE sessions SET revoked = 1 WHERE principal_type = 'SUPER_ADMIN'"
     )
     connection.commit()
-    return {"message": "Password changed. Please login again."}
+
+    # Log the credential change
+    log_activity(
+        connection, "SUPER_ADMIN", principal["id"], 0,
+        "SUPER_ADMIN_CREDENTIALS_CHANGED", "super_admin", 1, None,
+    )
+
+    return {"message": "Super Admin credentials updated successfully"}
+
+
+@router.post("/credentials")
+def change_super_admin_credentials(
+    payload: ChangeSuperAdminCredentialsRequest,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    """
+    Change the Super Admin username and password.
+    
+    Requires authentication as Super Admin.
+    Verifies the current password before allowing changes.
+    Updates the existing super_admin record (id=1).
+    Revokes all existing sessions after successful change.
+    
+    Returns success or error message.
+    """
+    # The current super_admin record (id=1)
+    row = connection.execute(
+        "SELECT password_hash, salt FROM super_admin WHERE id = 1 LIMIT 1"
+    ).fetchone()
+
+    if not row:
+        raise HTTPException(
+            status_code=404, detail="Super Admin account not found"
+        )
+
+    # Verify current password
+    if not verify_password(
+        payload.current_password, row["salt"], row["password_hash"]
+    ):
+        raise HTTPException(
+            status_code=400, detail="Current password is incorrect"
+        )
+
+    # Generate new salt and hash the new password
+    new_salt = new_salt()
+    new_hash = hash_password(payload.new_password, new_salt)
+
+    # Update the existing Super Admin record (id=1 only)
+    connection.execute(
+        "UPDATE super_admin SET username = ?, password_hash = ?, salt = ?, updated_at = ? WHERE id = 1",
+        (
+            payload.new_username.strip(),
+            new_hash,
+            new_salt,
+            now(),
+        ),
+    )
+    connection.commit()
+
+    # Revoke all existing Super Admin sessions
+    connection.execute(
+        "UPDATE sessions SET revoked = 1 WHERE principal_type = 'SUPER_ADMIN'"
+    )
+    connection.commit()
+
+    return {"message": "Super Admin credentials updated successfully"}

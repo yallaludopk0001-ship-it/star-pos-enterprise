@@ -85,8 +85,15 @@ class PasswordRequest(BaseModel):
 
 
 class ChangePasswordRequest(BaseModel):
+    new_username: Optional[str] = None
     old_password: str
     new_password: str = Field(..., min_length=6)
+
+
+class ChangeSuperAdminCredentialsRequest(BaseModel):
+    old_password: str
+    new_password: str = Field(..., min_length=6)
+    new_username: str = Field(..., min_length=3)
 
 
 class PermissionsRequest(BaseModel):
@@ -188,3 +195,8 @@ class SyncPush(BaseModel):
 
 class SettingsUpdate(BaseModel):
     license_enforcement: Optional[bool] = None
+
+class ChangeSuperAdminCredentialsRequest(BaseModel):
+    current_password: str = Field(..., min_length=6)
+    new_username: str = Field(..., min_length=3, max_length=50)
+    new_password: str = Field(..., min_length=6)

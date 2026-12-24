@@ -205,6 +205,9 @@ public class PlatformLoginActivity extends Activity {
         if (isSuperAdminApp && !auth.isSuperAdminConfigured(db())
             && !forceLogin) {
             renderSetup();
+        } else if (isSuperAdminApp && auth.isSuperAdminConfigured(db())
+            && !forceLogin) {
+            renderChangeCredentials();
         } else {
             renderLogin();
         }
@@ -315,6 +318,108 @@ public class PlatformLoginActivity extends Activity {
         });
 
         action("I ALREADY HAVE A SUPER ADMIN - LOGIN", v -> {
+            forceLogin = true;
+            render();
+        });
+    }
+
+    // =====================================================
+    // CHANGE OWNER CREDENTIALS
+    // =====================================================
+
+    private void renderChangeCredentials() {
+        forceLogin = false;
+
+        TextView info = new TextView(this);
+        info.setText(
+            "Change Owner Credentials\n\n" +
+            "Change your username and password. " +
+            "You must enter your current password to make changes."
+        );
+        info.setTextSize(13);
+        info.setTextColor(subtitleColor);
+        info.setGravity(Gravity.CENTER);
+        info.setPadding(0, dp(6), 0, dp(14));
+        container.addView(info);
+
+        final EditText serverUrl = input(
+            "Server URL (https://...)",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+        );
+        String savedUrl = SyncManager.getServerUrl(db());
+        if (savedUrl != null && !savedUrl.isEmpty()) {
+            serverUrl.setText(savedUrl);
+        }
+
+        final EditText currentPassword = input(
+            "Current password",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+        );
+
+        final EditText newUsername = input(
+            "New username (or keep current)",
+            InputType.TYPE_CLASS_TEXT
+        );
+
+        final EditText newPassword = input(
+            "New password (min 6 characters)",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+        );
+
+        action("CHANGE CREDENTIALS", v -> {
+            String url = serverUrl.getText().toString().trim();
+            String currPwd = currentPassword.getText().toString().trim();
+            String newU = newUsername.getText().toString().trim();
+            String newP = newPassword.getText().toString().trim();
+
+            if (url.isEmpty()) {
+                toast("Enter server URL");
+                return;
+            }
+            if (currPwd.isEmpty()) {
+                toast("Enter current password");
+                return;
+            }
+            if (newP.isEmpty() && newU.isEmpty()) {
+                toast("Enter at least a new username or password");
+                return;
+            }
+            if (newP != null && newP.length() < 6) {
+                toast("Password must be at least 6 characters");
+                return;
+            }
+
+            String token = SyncManager.getToken(db());
+            new Thread(() -> {
+                try {
+                    PlatformApiClient.Result result =
+                        new PlatformApiClient(this).changePassword(
+                            url, currPwd,
+                            newU.isEmpty() ? null : newU,
+                            newP.isEmpty() ? null : newP, token
+                        );
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (!result.success) {
+                            toast("Change failed: " + result.message);
+                            return;
+                        }
+                        toast("Credentials changed successfully. Please login again.");
+                        forceLogin = true;
+                        SyncManager.clearToken(this);
+                        render();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast(
+                        "Change error: " + e.getMessage()
+                    ));
+                }
+            }).start();
+        });
+
+        action("BACK TO LOGIN", v -> {
             forceLogin = true;
             render();
         });
