@@ -2,12 +2,15 @@ plugins {
     id 'com.android.application'
 }
 
-// Accept both the new secret names (KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD)
-// and the legacy names already configured in the repository workflow
-// (STARPOS_KEYSTORE_PASSWORD / STARPOS_KEY_ALIAS / STARPOS_KEY_PASSWORD).
+// Release signing credentials are read from CI environment variables so the
+// existing STAR POS release keystore is used without committing secrets.
+// Both secret names are supported:
+//   STARPOS_KEYSTORE_PASSWORD or KEYSTORE_PASSWORD (required)
+//   STARPOS_KEY_ALIAS or KEY_ALIAS (optional, defaults to "starpos")
+//   STARPOS_KEY_PASSWORD or KEY_PASSWORD (optional, defaults to store password)
 def envOr = { String... names ->
     for (String name : names) {
-        def value = System.getenv(name)
+        def value = providers.environmentVariable(name).orNull
         if (value != null && !value.isEmpty()) {
             return value
         }
@@ -15,10 +18,10 @@ def envOr = { String... names ->
     return null
 }
 
-def releaseStorePassword = envOr("KEYSTORE_PASSWORD", "STARPOS_KEYSTORE_PASSWORD")
-def releaseKeyAlias = envOr("KEY_ALIAS", "STARPOS_KEY_ALIAS") ?: "starpos"
+def releaseStorePassword = envOr("STARPOS_KEYSTORE_PASSWORD", "KEYSTORE_PASSWORD")
+def releaseKeyAlias = envOr("STARPOS_KEY_ALIAS", "KEY_ALIAS") ?: "starpos"
 // Keystores created with keytool/PKCS12 normally use the same password for the key.
-def releaseKeyPassword = envOr("KEY_PASSWORD", "STARPOS_KEY_PASSWORD") ?: releaseStorePassword
+def releaseKeyPassword = envOr("STARPOS_KEY_PASSWORD", "KEY_PASSWORD") ?: releaseStorePassword
 
 android {
     namespace 'com.starpos.enterprise'
