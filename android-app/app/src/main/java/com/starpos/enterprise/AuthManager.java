@@ -345,6 +345,53 @@ public class AuthManager {
     }
 
     // =====================================================
+    // CENTRAL SERVER SESSION (server already authenticated)
+    // =====================================================
+
+    /**
+     * Creates a local session only after the central server has verified
+     * credentials, role/app_type, business/admin status, license and device.
+     * The local session token stays hashed in SQLite.
+     */
+    public SessionManager.Session completeCentralSession(
+        SQLiteDatabase db,
+        String principalType,
+        long principalId,
+        long businessId
+    ) {
+        SessionManager.revokeAllFor(db, principalType, principalId);
+        SessionManager.Session session = SessionManager.create(
+            db, principalType, principalId, businessId,
+            DeviceIdentity.deviceId(context)
+        );
+        saveToken(session.rawToken);
+        ActivityLogger.log(
+            db, principalType, principalId, businessId,
+            "LOGIN_SUCCESS", "auth", principalId, "central server auth"
+        );
+        return session;
+    }
+
+    /** Mirrors the central Super Admin username locally for display/setup. */
+    public void upsertLocalSuperAdmin(
+        SQLiteDatabase db,
+        String username,
+        String password
+    ) {
+        String salt = PasswordHasher.newSalt();
+        String hash = PasswordHasher.hash(password, salt);
+        String now = ActivityLogger.now();
+        db.execSQL(
+            "INSERT OR REPLACE INTO super_admin (id, username, " +
+            "password_hash, salt, failed_attempts, locked_until, " +
+            "created_at, updated_at) VALUES (1, ?, ?, ?, 0, 0, ?, ?)",
+            new Object[]{
+                username.trim(), hash, salt, now, now
+            }
+        );
+    }
+
+    // =====================================================
     // CURRENT SESSION
     // =====================================================
 
@@ -498,9 +545,33 @@ public class AuthManager {
             new String[]{String.valueOf(userId), permissionCode}
         );
         try {
-            return c.moveToFirst() && c.getInt(0) > 0;
+            if (c.moveToFirst() && c.getInt(0) > 0) {
+                return true;
+            }
         } finally {
             c.close();
+        }
+
+        Cursor direct = db.rawQuery(
+            "SELECT permissions FROM users WHERE id = ? LIMIT 1",
+            new String[]{String.valueOf(userId)}
+        );
+        try {
+            if (!direct.moveToFirst()) {
+                return false;
+            }
+            String value = direct.getString(0);
+            if (value == null) {
+                return false;
+            }
+            for (String code : value.split(",")) {
+                if (code.trim().equals(permissionCode)) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            direct.close();
         }
     }
 }

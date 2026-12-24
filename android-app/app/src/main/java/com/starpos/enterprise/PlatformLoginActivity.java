@@ -16,6 +16,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 /**
  * Separate login entry point for the two administration apps.
  *
@@ -59,6 +61,7 @@ public class PlatformLoginActivity extends Activity {
     private int inputTextColor;
     private int hintColor;
     private int mutedColor;
+    private boolean forceLogin;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,6 +95,8 @@ public class PlatformLoginActivity extends Activity {
         // in a different SharedPreferences file and remains saved.
         if ("business".equals(appType)) {
             auth.clearBusinessAdminSessions(db());
+            // Never reuse a previous server session: fresh central login.
+            SyncManager.clearToken(this);
         }
 
         ScrollView scroll = new ScrollView(this);
@@ -197,7 +202,8 @@ public class PlatformLoginActivity extends Activity {
         subtitle.setPadding(0, dp(4), 0, dp(24));
         container.addView(subtitle);
 
-        if (isSuperAdminApp && !auth.isSuperAdminConfigured(db())) {
+        if (isSuperAdminApp && !auth.isSuperAdminConfigured(db())
+            && !forceLogin) {
             renderSetup();
         } else {
             renderLogin();
@@ -217,17 +223,28 @@ public class PlatformLoginActivity extends Activity {
     // =====================================================
 
     private void renderSetup() {
+        forceLogin = false;
+
         TextView info = new TextView(this);
         info.setText(
             "First run setup\n\nCreate the single Super Admin (owner) " +
-            "account. It cannot be created from the Business or Employee " +
-            "apps."
+            "account on the central server. It cannot be created from the " +
+            "Business or Employee apps."
         );
         info.setTextSize(13);
         info.setTextColor(subtitleColor);
         info.setGravity(Gravity.CENTER);
         info.setPadding(0, dp(6), 0, dp(14));
         container.addView(info);
+
+        final EditText serverUrl = input(
+            "Server URL (https://...)",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+        );
+        String savedUrl = SyncManager.getServerUrl(db());
+        if (savedUrl != null && !savedUrl.isEmpty()) {
+            serverUrl.setText(savedUrl);
+        }
 
         final EditText username = input(
             "Super Admin username",
@@ -242,44 +259,88 @@ public class PlatformLoginActivity extends Activity {
             InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
         );
 
-        action("CREATE SUPER ADMIN", v -> {
+        action("CREATE SUPER ADMIN ON SERVER", v -> {
+            String url = serverUrl.getText().toString().trim();
             String u = username.getText().toString().trim();
             String p = password.getText().toString();
             String c = confirm.getText().toString();
 
+            if (url.isEmpty()) {
+                toast("Enter server URL");
+                return;
+            }
             if (!p.equals(c)) {
                 toast("Passwords do not match");
                 return;
             }
-
-            String error = auth.setupSuperAdmin(db(), u, p);
-            if (error != null) {
-                toast(error);
+            if (u.length() < 3 || p.length() < 6) {
+                toast("Username min 3, password min 6 characters");
                 return;
             }
 
-            toast("Super Admin created. Please login.");
+            new Thread(() -> {
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("username", u);
+                    body.put("password", p);
+                    PlatformApiClient.Result result =
+                        new PlatformApiClient(this).api(
+                            "POST", url, "/api/setup", body, null
+                        );
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if (!result.success) {
+                            toast("Setup failed: " + result.message);
+                            return;
+                        }
+                        SyncManager.setServerUrl(db(), url);
+                        if (!auth.isSuperAdminConfigured(db())) {
+                            String error = auth.setupSuperAdmin(db(), u, p);
+                            if (error != null) {
+                                auth.upsertLocalSuperAdmin(db(), u, p);
+                            }
+                        }
+                        toast("Super Admin created. Please login.");
+                        forceLogin = true;
+                        render();
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast(
+                        "Setup error: " + e.getMessage()
+                    ));
+                }
+            }).start();
+        });
+
+        action("I ALREADY HAVE A SUPER ADMIN - LOGIN", v -> {
+            forceLogin = true;
             render();
         });
     }
-
-    // =====================================================
-    // LOGIN (existing sessions are never auto-continued)
-    // =====================================================
 
     private void renderLogin() {
         TextView hint = new TextView(this);
         hint.setText(
             isSuperAdminApp
                 ? "Super Admin access only"
-                : "Business Admin access only \u2022 Fresh login required"
+                : "Business Admin access only \u2022 Fresh central login required"
         );
         hint.setTextSize(12);
         hint.setTextColor(subtitleColor);
         hint.setGravity(Gravity.CENTER);
-        hint.setPadding(0, 0, 0, dp(14));
+        hint.setPadding(0, 0, 0, dp(10));
         container.addView(hint);
 
+        final EditText serverUrl = input(
+            "Server URL (https://...)",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+        );
+        String savedUrl = SyncManager.getServerUrl(db());
+        if (savedUrl != null && !savedUrl.isEmpty()) {
+            serverUrl.setText(savedUrl);
+        }
         final EditText username = input(
             "Username",
             InputType.TYPE_CLASS_TEXT
@@ -290,29 +351,160 @@ public class PlatformLoginActivity extends Activity {
         );
 
         action("LOGIN", v -> {
+            String url = serverUrl.getText().toString().trim();
             String u = username.getText().toString();
             String p = password.getText().toString();
 
-            AuthManager.LoginResult result = auth.login(
-                db(), u, p, appType
+            if (url.isEmpty()) {
+                toast("Enter server URL");
+                return;
+            }
+            if (u.trim().isEmpty() || p.isEmpty()) {
+                toast("Enter username and password");
+                return;
+            }
+            centralLogin(url, u.trim(), p);
+        });
+
+        if (isSuperAdminApp) {
+            action("SET UP A NEW SERVER (FIRST RUN)", v -> {
+                forceLogin = false;
+                render();
+            });
+        }
+    }
+
+    private void centralLogin(
+        final String url,
+        final String username,
+        final String password
+    ) {
+        toast("Signing in...");
+        new Thread(() -> {
+            PlatformApiClient client = new PlatformApiClient(this);
+            PlatformApiClient.Result login = client.login(
+                url, username, password,
+                DeviceIdentity.deviceId(this), appType
             );
 
-            if (!result.success) {
-                toast(result.message);
+            if (!login.success || login.data == null) {
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        toast(login.message == null
+                            ? "Login failed" : login.message);
+                    }
+                });
                 return;
             }
 
-            SessionManager.Session session =
-                auth.getCurrentSession(db());
+            final String token = login.data.optString("token", "");
+            final long serverBusinessId =
+                login.data.optLong("business_id", 0);
+            final String principalType =
+                login.data.optString("principal_type", "");
+            final String returnedAppType =
+                login.data.optString("app_type", "");
 
-            if (session == null || !isSessionAllowedForApp(session)) {
-                toast("This account type is not allowed in this app");
-                auth.logout(db());
+            if (token.isEmpty() || !appType.equals(returnedAppType)) {
+                runOnUiThread(() -> toast(
+                    "Login rejected: this account cannot sign in here"
+                ));
                 return;
             }
 
-            openPanel(session);
-        });
+            if ("business".equals(appType)) {
+                if (!"BUSINESS_ADMIN".equals(principalType)
+                    || serverBusinessId <= 0) {
+                    runOnUiThread(() -> toast(
+                        "Login rejected: Business Admin account required"
+                    ));
+                    return;
+                }
+
+                PlatformApiClient.Result boot = client.api(
+                    "GET", url, "/api/business/bootstrap", null, token
+                );
+                if (!boot.success || boot.data == null) {
+                    runOnUiThread(() -> toast(
+                        "Business initialization failed: " + boot.message
+                    ));
+                    return;
+                }
+
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    try {
+                        SyncManager.setServerUrl(db(), url);
+                        SyncManager.setToken(this, token);
+                        SyncManager.setServerBusinessId(this, serverBusinessId);
+                        SyncManager.setServerUsername(this, username);
+
+                        RemoteBootstrapManager.ApplyResult applied =
+                            RemoteBootstrapManager.applyBusinessBootstrap(
+                                db(), serverBusinessId, boot.data, username
+                            );
+                        auth.clearBusinessAdminSessions(db());
+                        SessionManager.Session session =
+                            auth.completeCentralSession(
+                                db(),
+                                SessionManager.PRINCIPAL_ADMIN,
+                                applied.principalId,
+                                applied.businessId
+                            );
+                        if (session == null
+                            || !isSessionAllowedForApp(session)) {
+                            toast("Session could not be created");
+                            return;
+                        }
+                        openPanel(session);
+                    } catch (Exception e) {
+                        toast("Could not initialize business data: "
+                            + e.getMessage());
+                    }
+                });
+                return;
+            }
+
+            if ("superadmin".equals(appType)) {
+                if (!"SUPER_ADMIN".equals(principalType)) {
+                    runOnUiThread(() -> toast(
+                        "Login rejected: Super Admin account required"
+                    ));
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    SyncManager.setServerUrl(db(), url);
+                    SyncManager.setToken(this, token);
+                    SyncManager.setServerUsername(this, username);
+                    SyncManager.setServerBusinessId(this, 0);
+                    auth.upsertLocalSuperAdmin(db(), username, password);
+                    auth.clearSessionsForRole(
+                        db(), SessionManager.PRINCIPAL_SUPER_ADMIN
+                    );
+                    SessionManager.Session session =
+                        auth.completeCentralSession(
+                            db(),
+                            SessionManager.PRINCIPAL_SUPER_ADMIN,
+                            1,
+                            0
+                        );
+                    if (session == null
+                        || !isSessionAllowedForApp(session)) {
+                        toast("Session could not be created");
+                        return;
+                    }
+                    openPanel(session);
+                });
+                return;
+            }
+
+            runOnUiThread(() -> toast("Unsupported app type"));
+        }).start();
     }
 
     private boolean isSessionAllowedForApp(SessionManager.Session session) {

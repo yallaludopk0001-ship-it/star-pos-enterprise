@@ -18,6 +18,7 @@ from ..schemas import (
     StatusRequest,
 )
 from ..security import hash_password, new_salt
+from .licenses import generate_key
 
 router = APIRouter(
     prefix="/api/admins",
@@ -60,31 +61,80 @@ def _admin_dict(connection, admin_id):
 @router.post("", status_code=201)
 def create_admin(payload: AdminCreate, connection=Depends(get_db)):
     username = payload.username.strip()
+    business_name = payload.business_name.strip()
+    if not business_name:
+        raise HTTPException(status_code=400, detail="Business name is required")
 
     if _username_exists(connection, username):
         raise HTTPException(status_code=409, detail="Username already exists")
+
+    business_status = (payload.business_status or "ACTIVE").strip().upper()
+    if business_status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
+        raise HTTPException(status_code=400, detail="Invalid business status")
+
+    license_expiry = (
+        payload.license_expiry_date
+        if payload.license_expiry_date is not None
+        else payload.expiry_date
+    )
+    if license_expiry is not None:
+        license_expiry = license_expiry.strip() or None
+
+    if payload.license_id is not None:
+        existing_license = connection.execute(
+            "SELECT * FROM licenses WHERE id = ?", (payload.license_id,)
+        ).fetchone()
+        if not existing_license:
+            raise HTTPException(status_code=404, detail="License not found")
+        if existing_license["admin_id"] not in (None, 0):
+            raise HTTPException(
+                status_code=409,
+                detail="License is already assigned to another Admin",
+            )
+
+    should_create_license = bool(
+        payload.license_id is None
+        and (
+            payload.create_license
+            or license_expiry is not None
+            or payload.max_devices is not None
+        )
+    )
 
     try:
         with connection:
             business_id = create_business(
                 connection,
-                payload.business_name,
+                business_name,
                 payload.business_address,
                 payload.business_city,
-                payload.phone,
+                payload.business_phone or payload.phone,
             )
+            if business_status != "ACTIVE":
+                connection.execute(
+                    "UPDATE businesses SET status = ? WHERE id = ?",
+                    (business_status, business_id),
+                )
 
-            branch = connection.execute(
-                "INSERT INTO branches (code, name, business_id, created_at) "
-                "VALUES (?, 'Main Branch', ?, ?)",
+            branch_cursor = connection.execute(
+                "INSERT INTO branches (code, name, business_id, is_active, "
+                "created_at) VALUES (?, 'Main Branch', ?, 1, ?)",
                 ("BR-%d-001" % business_id, business_id, now()),
+            )
+            main_branch_id = branch_cursor.lastrowid
+            connection.execute(
+                "INSERT INTO warehouses (code, name, business_id, branch_id, "
+                "is_active, created_at) VALUES (?, 'Main Warehouse', ?, ?, 1, ?)",
+                ("WH-%d-001" % business_id, business_id, main_branch_id, now()),
             )
 
             salt = new_salt()
             cursor = connection.execute(
                 "INSERT INTO admins (username, display_name, email, phone, "
-                "password_hash, salt, status, business_id, created_at, "
-                "updated_at) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
+                "password_hash, salt, status, role, app_type, business_id, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'BUSINESS_ADMIN', "
+                "'business', ?, ?, ?)",
                 (
                     username,
                     payload.display_name,
@@ -104,11 +154,80 @@ def create_admin(payload: AdminCreate, connection=Depends(get_db)):
                 (admin_id, business_id),
             )
 
+            license_id = None
+            if payload.license_id is not None:
+                existing_license = connection.execute(
+                    "SELECT * FROM licenses WHERE id = ?",
+                    (payload.license_id,),
+                ).fetchone()
+                license_id = payload.license_id
+                expiry = (
+                    license_expiry
+                    if license_expiry is not None
+                    else existing_license["expiry_date"]
+                )
+                max_devices = (
+                    max(1, payload.max_devices)
+                    if payload.max_devices is not None
+                    else max(1, existing_license["max_devices"] or 1)
+                )
+                connection.execute(
+                    "UPDATE licenses SET admin_id = ?, business_id = ?, "
+                    "status = 'ACTIVE', activation_date = COALESCE("
+                    "activation_date, ?), expiry_date = ?, max_devices = ?, "
+                    "updated_at = ? WHERE id = ?",
+                    (
+                        admin_id,
+                        business_id,
+                        now(),
+                        expiry,
+                        max_devices,
+                        now(),
+                        license_id,
+                    ),
+                )
+            elif should_create_license:
+                key = generate_key()
+                expiry = license_expiry
+                max_devices = max(1, payload.max_devices or 1)
+                cursor_license = connection.execute(
+                    "INSERT INTO licenses (license_key, admin_id, business_id, "
+                    "status, activation_date, expiry_date, max_devices, "
+                    "created_at, updated_at) "
+                    "VALUES (?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?)",
+                    (
+                        key,
+                        admin_id,
+                        business_id,
+                        now(),
+                        expiry,
+                        max_devices,
+                        now(),
+                        now(),
+                    ),
+                )
+                license_id = cursor_license.lastrowid
+            else:
+                expiry = license_expiry
+
+            if license_id or expiry is not None:
+                connection.execute(
+                    "UPDATE admins SET license_id = ?, expiry_date = ? "
+                    "WHERE id = ?",
+                    (license_id, expiry, admin_id),
+                )
+
             log_activity(
                 connection, "SUPER_ADMIN", 1, business_id,
                 "ADMIN_CREATED", "admins", admin_id,
-                "username=" + username,
+                "username=" + username + " business_id=%d" % business_id,
             )
+            if license_id:
+                log_activity(
+                    connection, "SUPER_ADMIN", 1, business_id,
+                    "LICENSE_ASSIGNED", "licenses", license_id,
+                    "admin_id=" + str(admin_id),
+                )
     except HTTPException:
         raise
     except Exception as exc:
@@ -122,10 +241,13 @@ def list_admins(q: str = "", connection=Depends(get_db)):
     like = "%" + q.strip() + "%"
     rows = connection.execute(
         "SELECT a.id, a.username, a.display_name, a.email, a.phone, "
-        "a.status, a.business_id, a.license_id, a.expiry_date, "
-        "a.permissions, a.created_at, a.last_login_at, "
+        "a.status, a.role, a.app_type, a.business_id, a.license_id, "
+        "a.expiry_date, a.permissions, a.created_at, a.last_login_at, "
         "IFNULL(b.name, '') AS business_name, "
-        "IFNULL(l.license_key, '') AS license_key "
+        "IFNULL(b.status, '') AS business_status, "
+        "IFNULL(l.license_key, '') AS license_key, "
+        "IFNULL(l.max_devices, 1) AS max_devices, "
+        "IFNULL(l.status, '') AS license_status "
         "FROM admins a "
         "LEFT JOIN businesses b ON b.id = a.business_id "
         "LEFT JOIN licenses l ON l.id = a.license_id "
@@ -150,23 +272,56 @@ def update_admin(
     payload: AdminUpdate,
     connection=Depends(get_db),
 ):
-    updated = connection.execute(
-        "UPDATE admins SET display_name = ?, email = ?, phone = ?, "
-        "updated_at = ? WHERE id = ?",
-        (
-            payload.display_name,
-            payload.email,
-            payload.phone,
-            now(),
-            admin_id,
-        ),
-    ).rowcount
-
-    if not updated:
+    admin = connection.execute(
+        "SELECT id, username, business_id, license_id FROM admins WHERE id = ?",
+        (admin_id,),
+    ).fetchone()
+    if not admin:
         raise HTTPException(status_code=404, detail="Admin not found")
 
+    data = payload.dict(exclude_unset=True)
+    sets = []
+    values = []
+
+    if "username" in data and data["username"] is not None:
+        username = str(data["username"]).strip()
+        if len(username) < 3:
+            raise HTTPException(
+                status_code=400,
+                detail="Username must be at least 3 characters",
+            )
+        if username != admin["username"] and _username_exists(
+            connection, username
+        ):
+            raise HTTPException(status_code=409, detail="Username already exists")
+        sets.append("username = ?")
+        values.append(username)
+    for field in ("display_name", "email", "phone"):
+        if field in data:
+            sets.append(field + " = ?")
+            values.append(data[field])
+    if "expiry_date" in data:
+        expiry = (data["expiry_date"] or "").strip() or None
+        sets.append("expiry_date = ?")
+        values.append(expiry)
+        if admin["license_id"]:
+            connection.execute(
+                "UPDATE licenses SET expiry_date = ?, updated_at = ? "
+                "WHERE id = ?",
+                (expiry, now(), admin["license_id"]),
+            )
+
+    if sets:
+        sets.append("updated_at = ?")
+        values.append(now())
+        values.append(admin_id)
+        connection.execute(
+            "UPDATE admins SET " + ", ".join(sets) + " WHERE id = ?",
+            tuple(values),
+        )
+
     log_activity(
-        connection, "SUPER_ADMIN", 1, 0,
+        connection, "SUPER_ADMIN", 1, admin["business_id"] or 0,
         "ADMIN_UPDATED", "admins", admin_id, None,
     )
     connection.commit()
@@ -198,8 +353,12 @@ def set_status(
             (admin_id,),
         )
 
+    admin_row = connection.execute(
+        "SELECT business_id FROM admins WHERE id = ?", (admin_id,)
+    ).fetchone()
     log_activity(
-        connection, "SUPER_ADMIN", 1, 0,
+        connection, "SUPER_ADMIN", 1,
+        admin_row["business_id"] if admin_row else 0,
         "ADMIN_" + status, "admins", admin_id, None,
     )
     connection.commit()
@@ -298,16 +457,27 @@ def assign_license(
         )
 
     with connection:
+        expiry = (
+            (payload.expiry_date or "").strip() or None
+            if payload.expiry_date is not None
+            else None
+        )
+        max_devices = (
+            max(1, payload.max_devices)
+            if payload.max_devices is not None
+            else max(1, license_row["max_devices"] or 1)
+        )
         connection.execute(
             "UPDATE licenses SET admin_id = ?, business_id = ?, "
             "status = 'ACTIVE', activation_date = COALESCE(activation_date, ?), "
-            "expiry_date = COALESCE(?, expiry_date), updated_at = ? "
-            "WHERE id = ?",
+            "expiry_date = COALESCE(?, expiry_date), max_devices = ?, "
+            "updated_at = ? WHERE id = ?",
             (
                 admin_id,
                 admin["business_id"],
                 now(),
-                payload.expiry_date or None,
+                expiry,
+                max_devices,
                 now(),
                 payload.license_id,
             ),
@@ -315,8 +485,7 @@ def assign_license(
         connection.execute(
             "UPDATE admins SET license_id = ?, expiry_date = "
             "COALESCE(?, expiry_date), updated_at = ? WHERE id = ?",
-            (payload.license_id, payload.expiry_date or None,
-             now(), admin_id),
+            (payload.license_id, expiry, now(), admin_id),
         )
         log_activity(
             connection, "SUPER_ADMIN", 1, admin["business_id"],

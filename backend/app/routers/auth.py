@@ -5,7 +5,14 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..database import get_setting, log_activity, now
-from ..deps import current_principal, get_db
+from ..deps import (
+    _business_license_error,
+    _business_status_error,
+    _license_error,
+    current_principal,
+    get_db,
+    normalize_role,
+)
 from ..schemas import LoginRequest, SetupRequest
 from ..security import (
     SESSION_HOURS,
@@ -22,36 +29,11 @@ from ..security import (
 router = APIRouter(prefix="/api", tags=["auth"])
 
 
-def _license_error(connection, admin):
-    expiry = admin["expiry_date"] or ""
-    if expiry and expiry[:10] < time.strftime("%Y-%m-%d"):
-        return "License expired"
-
-    license_id = admin["license_id"]
-    if not license_id:
-        if get_setting(connection, "license_enforcement", "0") == "1":
-            return "No license assigned"
+def _register_device(connection, admin, device_id):
+    if not device_id:
         return None
 
-    row = connection.execute(
-        "SELECT status, expiry_date FROM licenses WHERE id = ?",
-        (license_id,),
-    ).fetchone()
-
-    if not row:
-        return "License not found"
-    if row["status"] == "REVOKED":
-        return "License revoked"
-    if row["status"] == "SUSPENDED":
-        return "License suspended"
-    if row["status"] != "ACTIVE":
-        return "License is not active"
-    if row["expiry_date"] and row["expiry_date"][:10] < time.strftime("%Y-%m-%d"):
-        return "License expired"
-    return None
-
-
-def _register_device(connection, admin, device_id):
+    device_id = device_id.strip()
     if not device_id:
         return None
 
@@ -61,16 +43,20 @@ def _register_device(connection, admin, device_id):
     ).fetchone()
 
     if existing:
-        if existing["status"] in ("BLOCKED", "REVOKED"):
-            return "This device is " + existing["status"].lower()
-        if existing["admin_id"] and existing["admin_id"] != admin["id"]:
+        status = (existing["status"] or "").upper()
+        if status in ("BLOCKED", "REVOKED"):
+            return "This device is " + status.lower()
+        if existing["admin_id"] not in (None, 0, admin["id"]):
             return "Device registered to another Admin"
+        if (existing["license_id"] and admin["license_id"]
+                and existing["license_id"] != admin["license_id"]):
+            return "Device registered to another license"
         connection.execute(
             "UPDATE registered_devices SET admin_id = ?, license_id = ?, "
-            "last_seen_at = ? WHERE id = ?",
+            "status = 'ACTIVE', last_seen_at = ? WHERE id = ?",
             (
                 admin["id"],
-                admin["license_id"],
+                admin["license_id"] or existing["license_id"],
                 now(),
                 existing["id"],
             ),
@@ -82,7 +68,7 @@ def _register_device(connection, admin, device_id):
             "SELECT max_devices FROM licenses WHERE id = ?",
             (admin["license_id"],),
         ).fetchone()
-        max_devices = license_row["max_devices"] if license_row else 1
+        max_devices = max(1, license_row["max_devices"] or 1) if license_row else 1
         active = connection.execute(
             "SELECT COUNT(*) c FROM registered_devices "
             "WHERE license_id = ? AND status = 'ACTIVE'",
@@ -238,16 +224,52 @@ def login(payload: LoginRequest, connection=Depends(get_db)):
             + " minute(s).",
         )
 
-    if table != "super_admin" and account["status"] != "ACTIVE":
+    if table != "super_admin" and (account["status"] or "").upper() != "ACTIVE":
         raise HTTPException(
             status_code=403,
-            detail="Account is " + account["status"].lower(),
+            detail="Account is " + (account["status"] or "").lower(),
         )
 
     if table == "admins":
+        # Server-side role/app_type binding for Business Admin accounts.
+        row_keys = account.keys()
+        if ("role" in row_keys
+                and normalize_role(account["role"] or "BUSINESS_ADMIN")
+                != "BUSINESS_ADMIN"):
+            raise HTTPException(
+                status_code=403,
+                detail="This account is not a Business Admin account",
+            )
+        if ("app_type" in row_keys
+                and (account["app_type"] or "business").strip().lower()
+                != "business"):
+            raise HTTPException(
+                status_code=403,
+                detail="This account is not allowed in the STAR POS BUSINESS app",
+            )
+
+        business_error = _business_status_error(
+            connection, account["business_id"] or 0
+        )
+        if business_error:
+            raise HTTPException(status_code=403, detail=business_error)
+
         error = _license_error(connection, account)
         if error:
             raise HTTPException(status_code=403, detail=error)
+
+    if table == "users":
+        business_error = _business_status_error(
+            connection, account["business_id"] or 0
+        )
+        if business_error:
+            raise HTTPException(status_code=403, detail=business_error)
+
+        license_error = _business_license_error(
+            connection, account["business_id"] or 0
+        )
+        if license_error:
+            raise HTTPException(status_code=403, detail=license_error)
 
     if not verify_password(
         payload.password, account["salt"], account["password_hash"]
@@ -326,13 +348,23 @@ def login(payload: LoginRequest, connection=Depends(get_db)):
     )
     connection.commit()
 
+    business_name = ""
+    if business_id:
+        business_row = connection.execute(
+            "SELECT name FROM businesses WHERE id = ?", (business_id,)
+        ).fetchone()
+        if business_row:
+            business_name = business_row["name"] or ""
+
     return {
         "token": token,
         "session_id": cursor.lastrowid,
         "principal_type": principal_type,
         "principal_id": account["id"],
         "business_id": business_id,
+        "business_name": business_name,
         "username": username,
+        "role": principal_type,
         "app_type": app_type,
     }
 

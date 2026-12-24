@@ -16,6 +16,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
 /**
  * Employee Login Screen for Star POS Employee App.
  * Employees must login every launch; sessions are not restored.
@@ -41,6 +43,7 @@ public class EmployeeLoginActivity extends Activity {
         auth.clearEmployeeSessions(
             database.getWritableDatabase()
         );
+        SyncManager.clearToken(this);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(242, 245, 250));
@@ -120,6 +123,14 @@ public class EmployeeLoginActivity extends Activity {
         subtitle.setPadding(0, 0, 0, dp(20));
         container.addView(subtitle);
 
+        final EditText serverUrl = input(
+            "Server URL (https://...)",
+            InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
+        );
+        String savedUrl = SyncManager.getServerUrl(db());
+        if (savedUrl != null && !savedUrl.isEmpty()) {
+            serverUrl.setText(savedUrl);
+        }
         final EditText username = input(
             "Username or Employee ID",
             InputType.TYPE_CLASS_TEXT
@@ -130,32 +141,87 @@ public class EmployeeLoginActivity extends Activity {
         );
 
         action("LOGIN", v -> {
-            AuthManager.LoginResult result = auth.login(
-                db(),
-                username.getText().toString(),
-                password.getText().toString(),
-                "employee"
-            );
-
-            toast(result.message);
-
-            if (!result.success) {
+            final String url = serverUrl.getText().toString().trim();
+            final String u = username.getText().toString().trim();
+            final String p = password.getText().toString();
+            if (url.isEmpty() || u.isEmpty() || p.isEmpty()) {
+                toast("Enter server URL, username and password");
                 return;
             }
-
-            SessionManager.Session session = auth.getCurrentSession(db());
-
-            if (session != null
-                && SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)) {
-                // Employee login successful - go to employee dashboard
-                Intent intent = new Intent(this, EmployeeDashboardActivity.class);
-                intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                startActivity(intent);
-                finish();
-            } else {
-                toast("Employee login only. Admins use Star POS Business app.");
-                auth.logout(db());
-            }
+            toast("Signing in...");
+            new Thread(() -> {
+                PlatformApiClient client = new PlatformApiClient(this);
+                PlatformApiClient.Result login = client.login(
+                    url, u, p, DeviceIdentity.deviceId(this), "employee"
+                );
+                if (!login.success || login.data == null) {
+                    runOnUiThread(() -> toast(
+                        login.message == null ? "Login failed" : login.message
+                    ));
+                    return;
+                }
+                String token = login.data.optString("token", "");
+                String principal = login.data.optString("principal_type", "");
+                String app = login.data.optString("app_type", "");
+                long businessId = login.data.optLong("business_id", 0);
+                if (token.isEmpty() || !"EMPLOYEE".equals(principal)
+                    || !"employee".equals(app) || businessId <= 0) {
+                    runOnUiThread(() -> toast(
+                        "Employee account required in this app"
+                    ));
+                    return;
+                }
+                PlatformApiClient.Result boot = client.api(
+                    "GET", url, "/api/employee/bootstrap", null, token
+                );
+                if (!boot.success || boot.data == null) {
+                    runOnUiThread(() -> toast(
+                        "Employee initialization failed: " + boot.message
+                    ));
+                    return;
+                }
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    try {
+                        SyncManager.setServerUrl(db(), url);
+                        SyncManager.setToken(this, token);
+                        SyncManager.setServerBusinessId(this, businessId);
+                        SyncManager.setServerUsername(this, u);
+                        RemoteBootstrapManager.ApplyResult applied =
+                            RemoteBootstrapManager.applyEmployeeBootstrap(
+                                db(), businessId, boot.data, u
+                            );
+                        auth.clearEmployeeSessions(db());
+                        SessionManager.Session session =
+                            auth.completeCentralSession(
+                                db(),
+                                SessionManager.PRINCIPAL_EMPLOYEE,
+                                applied.principalId,
+                                applied.businessId
+                            );
+                        if (session != null
+                            && SessionManager.PRINCIPAL_EMPLOYEE.equals(
+                                session.principalType)) {
+                            Intent intent = new Intent(
+                                this, EmployeeDashboardActivity.class
+                            );
+                            intent.setFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            );
+                            startActivity(intent);
+                            finish();
+                        } else {
+                            toast("Employee login only.");
+                            auth.logout(db());
+                        }
+                    } catch (Exception e) {
+                        toast("Login error: " + e.getMessage());
+                    }
+                });
+            }).start();
         });
 
         TextView hint = new TextView(this);

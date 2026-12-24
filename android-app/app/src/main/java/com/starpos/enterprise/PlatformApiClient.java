@@ -31,6 +31,8 @@ public class PlatformApiClient {
         public boolean success;
         public String message;
         public JSONObject data;
+        public JSONArray dataArray;
+        public String raw;
     }
 
     public Result login(
@@ -117,6 +119,21 @@ public class PlatformApiClient {
         }
     }
 
+    /** Generic authenticated JSON call used by admin/employee screens. */
+    public Result api(
+        String method,
+        String serverUrl,
+        String path,
+        JSONObject body,
+        String token
+    ) {
+        try {
+            return request(method, serverUrl, path, body, token);
+        } catch (Exception e) {
+            return failure("Request error: " + e.getMessage());
+        }
+    }
+
     // =====================================================
     // HTTP
     // =====================================================
@@ -172,19 +189,27 @@ public class PlatformApiClient {
 
             String text = readAll(stream);
             JSONObject data = null;
+            JSONArray dataArray = null;
 
             if (text != null && text.trim().startsWith("{")) {
                 data = new JSONObject(text);
+            } else if (text != null && text.trim().startsWith("[")) {
+                dataArray = new JSONArray(text);
             }
 
             Result result = new Result();
             result.success = code >= 200 && code < 300;
             result.data = data;
+            result.dataArray = dataArray;
+            result.raw = text;
 
             if (result.success) {
                 result.message = "OK";
             } else if (data != null && data.has("detail")) {
-                result.message = data.optString("detail");
+                Object detail = data.opt("detail");
+                result.message = detail instanceof JSONArray
+                    ? data.optJSONArray("detail").toString()
+                    : String.valueOf(detail);
             } else {
                 result.message = "HTTP " + code;
             }

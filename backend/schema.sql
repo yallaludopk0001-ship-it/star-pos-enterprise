@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS admins (
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
+    -- The server always assigns BUSINESS_ADMIN + app_type business.
+    role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN',
+    app_type TEXT NOT NULL DEFAULT 'business',
     business_id INTEGER,
     license_id INTEGER,
     expiry_date TEXT,
@@ -56,16 +59,31 @@ CREATE TABLE IF NOT EXISTS branches (
     created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS warehouses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE,
+    name TEXT NOT NULL,
+    business_id INTEGER NOT NULL,
+    branch_id INTEGER,
+    location TEXT,
+    manager TEXT,
+    phone TEXT,
+    is_active INTEGER DEFAULT 1,
+    created_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     business_id INTEGER NOT NULL,
     branch_id INTEGER,
+    employee_id TEXT,
     username TEXT UNIQUE NOT NULL,
     display_name TEXT,
     phone TEXT,
     password_hash TEXT NOT NULL,
     salt TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
+    permissions TEXT,
     failed_attempts INTEGER DEFAULT 0,
     locked_until INTEGER DEFAULT 0,
     created_at TEXT,
@@ -166,20 +184,24 @@ CREATE TABLE IF NOT EXISTS platform_settings (
     setting_value TEXT
 );
 
+-- Sync records are unique inside one business. Two businesses may use the
+-- same local entity id without overwriting each other.
 CREATE TABLE IF NOT EXISTS sync_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    business_id INTEGER,
+    business_id INTEGER NOT NULL,
     entity TEXT NOT NULL,
     entity_id TEXT NOT NULL,
     operation TEXT,
     payload TEXT,
     updated_at TEXT,
-    UNIQUE (entity, entity_id)
+    UNIQUE (business_id, entity, entity_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_admins_business ON admins(business_id);
 CREATE INDEX IF NOT EXISTS idx_users_business ON users(business_id);
 CREATE INDEX IF NOT EXISTS idx_branches_business ON branches(business_id);
+CREATE INDEX IF NOT EXISTS idx_warehouses_business ON warehouses(business_id);
+CREATE INDEX IF NOT EXISTS idx_warehouses_branch ON warehouses(branch_id);
 CREATE INDEX IF NOT EXISTS idx_roles_business ON roles(business_id);
 CREATE INDEX IF NOT EXISTS idx_licenses_admin ON licenses(admin_id);
 CREATE INDEX IF NOT EXISTS idx_devices_admin ON registered_devices(admin_id);

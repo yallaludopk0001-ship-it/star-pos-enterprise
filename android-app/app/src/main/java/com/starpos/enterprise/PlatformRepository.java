@@ -59,6 +59,7 @@ public class PlatformRepository {
         public long branchId;
         public String branchName;
         public String username;
+        public String employeeId;
         public String displayName;
         public String phone;
         public String status;
@@ -267,6 +268,8 @@ public class PlatformRepository {
             values.put("password_hash", hash);
             values.put("salt", salt);
             values.put("status", ACTIVE);
+            values.put("role", "BUSINESS_ADMIN");
+            values.put("app_type", "business");
             values.put("business_id", businessId);
             values.put("created_at", now);
             values.put("updated_at", now);
@@ -588,7 +591,10 @@ public class PlatformRepository {
 
     public static long getPrimaryBusinessId(SQLiteDatabase db) {
         Cursor c = db.rawQuery(
-            "SELECT id FROM businesses ORDER BY id ASC LIMIT 1", null
+            "SELECT id FROM businesses ORDER BY " +
+            "CASE WHEN server_business_id IS NOT NULL " +
+            "AND server_business_id > 0 THEN 0 ELSE 1 END, id ASC LIMIT 1",
+            null
         );
         try {
             return c.moveToFirst() ? c.getLong(0) : 0;
@@ -782,12 +788,14 @@ public class PlatformRepository {
             "IFNULL(u.last_login_at, ''), " +
             "IFNULL((SELECT GROUP_CONCAT(r.name, ', ') FROM user_roles ur " +
             "INNER JOIN roles r ON r.id = ur.role_id " +
-            "WHERE ur.user_id = u.id), '') " +
+            "WHERE ur.user_id = u.id), ''), " +
+            "IFNULL(u.employee_id, '') " +
             "FROM users u LEFT JOIN branches br ON br.id = u.branch_id " +
             "WHERE u.business_id = ? AND (? = '' OR u.username LIKE ? " +
-            "OR u.display_name LIKE ?) ORDER BY u.id ASC",
+            "OR u.display_name LIKE ? OR u.employee_id LIKE ?) " +
+            "ORDER BY u.id ASC",
             new String[]{
-                String.valueOf(businessId), search, like, like
+                String.valueOf(businessId), search, like, like, like
             }
         );
 
@@ -805,6 +813,7 @@ public class PlatformRepository {
                 row.createdAt = c.getString(8);
                 row.lastLoginAt = c.getString(9);
                 row.roleNames = c.getString(10);
+                row.employeeId = c.getString(11);
                 list.add(row);
             }
         } finally {
@@ -823,6 +832,23 @@ public class PlatformRepository {
         String phone,
         String password
     ) {
+        return addEmployee(
+            db, businessId, branchId, null, username, displayName,
+            phone, password, null
+        );
+    }
+
+    public static long addEmployee(
+        SQLiteDatabase db,
+        long businessId,
+        long branchId,
+        String employeeId,
+        String username,
+        String displayName,
+        String phone,
+        String password,
+        Collection<String> permissions
+    ) {
         if (businessId <= 0 || username == null
             || username.trim().length() < 3
             || password == null || password.length() < 6
@@ -840,11 +866,17 @@ public class PlatformRepository {
             values.put("branch_id", branchId);
         }
         values.put("username", username.trim());
+        if (employeeId != null && !employeeId.trim().isEmpty()) {
+            values.put("employee_id", employeeId.trim());
+        }
         values.put("display_name", displayName);
         values.put("phone", phone);
         values.put("password_hash", hash);
         values.put("salt", salt);
         values.put("status", ACTIVE);
+        if (permissions != null && !permissions.isEmpty()) {
+            values.put("permissions", String.join(",", permissions));
+        }
         values.put("created_at", now);
         values.put("updated_at", now);
 

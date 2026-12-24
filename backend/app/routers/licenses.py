@@ -69,7 +69,8 @@ def create_license(
     )
     log_activity(
         connection, "SUPER_ADMIN", principal["id"], 0,
-        "LICENSE_GENERATED", "licenses", cursor.lastrowid, key,
+        "LICENSE_GENERATED", "licenses", cursor.lastrowid,
+        "max_devices=%d" % max(1, payload.max_devices),
     )
     connection.commit()
     return {"id": cursor.lastrowid, "license_key": key}
@@ -232,19 +233,35 @@ def update_status(
     if status not in ("ACTIVE", "SUSPENDED", "REVOKED", "UNUSED", "EXPIRED"):
         raise HTTPException(status_code=400, detail="Invalid status")
 
-    updated = connection.execute(
-        "UPDATE licenses SET status = ?, updated_at = ? WHERE id = ?",
-        (status, now(), license_id),
-    ).rowcount
-
-    if not updated:
+    license_row = connection.execute(
+        "SELECT admin_id, business_id FROM licenses WHERE id = ?",
+        (license_id,),
+    ).fetchone()
+    if not license_row:
         raise HTTPException(status_code=404, detail="License not found")
 
-    log_activity(
-        connection, "SUPER_ADMIN", principal["id"], 0,
-        "LICENSE_" + status, "licenses", license_id, None,
-    )
-    connection.commit()
+    with connection:
+        connection.execute(
+            "UPDATE licenses SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now(), license_id),
+        )
+        if status != "ACTIVE":
+            if license_row["admin_id"]:
+                connection.execute(
+                    "UPDATE sessions SET revoked = 1 WHERE "
+                    "(principal_type IN ('BUSINESS_ADMIN', 'ADMIN') "
+                    "AND principal_id = ?) OR (principal_type = 'EMPLOYEE' "
+                    "AND business_id = ?)",
+                    (
+                        license_row["admin_id"],
+                        license_row["business_id"] or 0,
+                    ),
+                )
+        log_activity(
+            connection, "SUPER_ADMIN", principal["id"],
+            license_row["business_id"] or 0,
+            "LICENSE_" + status, "licenses", license_id, None,
+        )
     return {"message": "License " + status}
 
 

@@ -23,15 +23,57 @@ class AdminCreate(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
     password: str = Field(..., min_length=6)
-    business_name: str
+    business_name: str = Field(..., min_length=1)
     business_address: Optional[str] = None
     business_city: Optional[str] = None
+    business_phone: Optional[str] = None
+    business_status: Optional[str] = "ACTIVE"
+    license_id: Optional[int] = None
+    expiry_date: Optional[str] = None
+    license_expiry_date: Optional[str] = None
+    max_devices: Optional[int] = None
+    create_license: bool = False
 
 
 class AdminUpdate(BaseModel):
+    username: Optional[str] = Field(None, min_length=3, max_length=50)
     display_name: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
+    expiry_date: Optional[str] = None
+
+
+class BusinessCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    address: Optional[str] = None
+    city: Optional[str] = None
+    phone: Optional[str] = None
+    status: Optional[str] = "ACTIVE"
+
+
+class BusinessUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1)
+    address: Optional[str] = None
+    city: Optional[str] = None
+    phone: Optional[str] = None
+    status: Optional[str] = None
+
+
+class WarehouseCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    branch_id: Optional[int] = None
+    location: Optional[str] = None
+    manager: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class WarehouseUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1)
+    branch_id: Optional[int] = None
+    location: Optional[str] = None
+    manager: Optional[str] = None
+    phone: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class StatusRequest(BaseModel):
@@ -61,6 +103,7 @@ class LicenseCreate(BaseModel):
 class LicenseAssign(BaseModel):
     license_id: int
     expiry_date: Optional[str] = None
+    max_devices: Optional[int] = None
 
 
 class LicenseValidate(BaseModel):
@@ -98,16 +141,24 @@ class BranchUpdate(BaseModel):
 
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
+    employee_id: Optional[str] = None
     display_name: Optional[str] = None
     phone: Optional[str] = None
     password: str = Field(..., min_length=6)
     branch_id: Optional[int] = None
+    role_ids: List[int] = []
+    permissions: List[str] = []
 
 
 class UserUpdate(BaseModel):
+    employee_id: Optional[str] = None
     display_name: Optional[str] = None
     phone: Optional[str] = None
     branch_id: Optional[int] = None
+
+
+class UserPermissionsRequest(BaseModel):
+    permissions: List[str] = []
 
 
 class RolesRequest(BaseModel):

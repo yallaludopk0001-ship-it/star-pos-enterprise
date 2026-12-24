@@ -71,14 +71,84 @@ def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _columns(connection, table):
+    return {
+        row["name"]
+        for row in connection.execute(
+            "PRAGMA table_info(" + table + ")"
+        ).fetchall()
+    }
+
+
 def ensure_migrations(connection):
     """Additive migrations for databases created by earlier versions."""
-    session_columns = {
-        row["name"]
-        for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
-    }
-    if "app_type" not in session_columns:
+    if "app_type" not in _columns(connection, "sessions"):
         connection.execute("ALTER TABLE sessions ADD COLUMN app_type TEXT")
+
+    if "role" not in _columns(connection, "admins"):
+        connection.execute(
+            "ALTER TABLE admins ADD COLUMN role TEXT "
+            "NOT NULL DEFAULT 'BUSINESS_ADMIN'"
+        )
+    if "app_type" not in _columns(connection, "admins"):
+        connection.execute(
+            "ALTER TABLE admins ADD COLUMN app_type TEXT "
+            "NOT NULL DEFAULT 'business'"
+        )
+    connection.execute(
+        "UPDATE admins SET role = 'BUSINESS_ADMIN' "
+        "WHERE role IS NULL OR trim(role) = '' OR role = 'ADMIN'"
+    )
+    connection.execute(
+        "UPDATE admins SET app_type = 'business' "
+        "WHERE app_type IS NULL OR trim(app_type) = ''"
+    )
+
+    if "employee_id" not in _columns(connection, "users"):
+        connection.execute("ALTER TABLE users ADD COLUMN employee_id TEXT")
+    if "permissions" not in _columns(connection, "users"):
+        connection.execute("ALTER TABLE users ADD COLUMN permissions TEXT")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_users_employee_id "
+        "ON users(employee_id)"
+    )
+
+    # Earlier servers enforced UNIQUE(entity, entity_id) globally, which let
+    # two businesses overwrite each other's sync records. Rebuild only when
+    # the legacy constraint is detected.
+    sync_sql = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' "
+        "AND name = 'sync_records'"
+    ).fetchone()
+    if sync_sql and sync_sql["sql"]:
+        normalized = "".join(sync_sql["sql"].split()).lower()
+        legacy_unique = "unique(entity,entity_id)" in normalized
+        if legacy_unique:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sync_records_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    business_id INTEGER NOT NULL,
+                    entity TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    operation TEXT,
+                    payload TEXT,
+                    updated_at TEXT,
+                    UNIQUE (business_id, entity, entity_id)
+                );
+                INSERT OR IGNORE INTO sync_records_v2
+                    (id, business_id, entity, entity_id, operation,
+                     payload, updated_at)
+                SELECT id, IFNULL(business_id, 0), entity, entity_id,
+                       operation, payload, updated_at
+                FROM sync_records;
+                DROP TABLE sync_records;
+                ALTER TABLE sync_records_v2 RENAME TO sync_records;
+                CREATE INDEX IF NOT EXISTS idx_sync_business
+                    ON sync_records(business_id);
+                """
+            )
+    connection.commit()
 
 
 def init_db(path=None):

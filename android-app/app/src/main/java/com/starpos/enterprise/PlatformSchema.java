@@ -82,6 +82,7 @@ public class PlatformSchema {
             "city TEXT," +
             "phone TEXT," +
             "status TEXT DEFAULT 'ACTIVE'," +
+            "server_business_id INTEGER," +
             "created_at TEXT)"
         );
 
@@ -95,6 +96,8 @@ public class PlatformSchema {
             "password_hash TEXT NOT NULL," +
             "salt TEXT NOT NULL," +
             "status TEXT NOT NULL DEFAULT 'ACTIVE'," +
+            "role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN'," +
+            "app_type TEXT NOT NULL DEFAULT 'business'," +
             "business_id INTEGER," +
             "license_id INTEGER," +
             "expiry_date TEXT," +
@@ -111,12 +114,14 @@ public class PlatformSchema {
             "id INTEGER PRIMARY KEY AUTOINCREMENT," +
             "business_id INTEGER NOT NULL," +
             "branch_id INTEGER," +
+            "employee_id TEXT," +
             "username TEXT UNIQUE NOT NULL," +
             "display_name TEXT," +
             "phone TEXT," +
             "password_hash TEXT NOT NULL," +
             "salt TEXT NOT NULL," +
             "status TEXT NOT NULL DEFAULT 'ACTIVE'," +
+            "permissions TEXT," +
             "failed_attempts INTEGER DEFAULT 0," +
             "locked_until INTEGER DEFAULT 0," +
             "created_at TEXT," +
@@ -247,6 +252,7 @@ public class PlatformSchema {
     private static void createIndexes(SQLiteDatabase db) {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_admins_business ON admins(business_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_users_business ON users(business_id)");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_businesses_server ON businesses(server_business_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_users_branch ON users(branch_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_roles_business ON roles(business_id)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_licenses_admin ON licenses(admin_id)");
@@ -268,6 +274,30 @@ public class PlatformSchema {
         addColumnIfMissing(db, "sales", "branch_id", "INTEGER");
         addColumnIfMissing(db, "purchases", "business_id", "INTEGER");
         addColumnIfMissing(db, "purchases", "branch_id", "INTEGER");
+        addColumnIfMissing(db, "businesses", "server_business_id", "INTEGER");
+        addColumnIfMissing(db, "admins", "role", "TEXT DEFAULT 'BUSINESS_ADMIN'");
+        addColumnIfMissing(db, "admins", "app_type", "TEXT DEFAULT 'business'");
+        addColumnIfMissing(db, "users", "employee_id", "TEXT");
+        addColumnIfMissing(db, "users", "permissions", "TEXT");
+        if (hasTable(db, "warehouses")) {
+            addColumnIfMissing(db, "warehouses", "business_id", "INTEGER");
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_warehouses_business " +
+                "ON warehouses(business_id)"
+            );
+        }
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_businesses_server " +
+            "ON businesses(server_business_id)"
+        );
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_users_employee_id " +
+            "ON users(employee_id)"
+        );
+        db.execSQL("UPDATE admins SET role = 'BUSINESS_ADMIN' " +
+            "WHERE role IS NULL OR trim(role) = '' OR role = 'ADMIN'");
+        db.execSQL("UPDATE admins SET app_type = 'business' " +
+            "WHERE app_type IS NULL OR trim(app_type) = ''");
 
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_branches_business " +
@@ -294,6 +324,22 @@ public class PlatformSchema {
                 "ALTER TABLE " + table +
                 " ADD COLUMN " + column + " " + definition
             );
+        }
+    }
+
+    private static boolean hasTable(SQLiteDatabase db, String table) {
+        android.database.Cursor cursor = null;
+        try {
+            cursor = db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' " +
+                "AND name = ? LIMIT 1",
+                new String[]{table}
+            );
+            return cursor.moveToFirst();
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
         }
     }
 

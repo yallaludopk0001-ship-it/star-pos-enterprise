@@ -9,6 +9,7 @@ from .routers import (
     auth,
     business,
     devices,
+    employee,
     licenses,
     superadmin,
     sync,
@@ -75,4 +76,5 @@ app.include_router(admins.router)
 app.include_router(licenses.router)
 app.include_router(devices.router)
 app.include_router(business.router)
+app.include_router(employee.router)
 app.include_router(sync.router)

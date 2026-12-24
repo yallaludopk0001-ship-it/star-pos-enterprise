@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import Depends, Header, HTTPException
 
-from .database import connect, permission_codes
+from .database import connect, get_setting, permission_codes
 from .security import hash_token, is_locked
 
 
@@ -32,6 +32,88 @@ def normalize_role(role):
     return LEGACY_ROLE_ALIASES.get(role, role)
 
 
+def _license_error(connection, admin):
+    """Returns an error string when an assigned license is unusable."""
+    expiry = (admin["expiry_date"] or "")[:10]
+    if expiry and expiry < time.strftime("%Y-%m-%d"):
+        return "License expired"
+
+    license_id = admin["license_id"] or 0
+    if not license_id:
+        if get_setting(connection, "license_enforcement", "0") == "1":
+            return "No license assigned"
+        return None
+
+    row = connection.execute(
+        "SELECT status, expiry_date, business_id FROM licenses WHERE id = ?",
+        (license_id,),
+    ).fetchone()
+    if not row:
+        return "License not found"
+    status = (row["status"] or "").upper()
+    if status == "REVOKED":
+        return "License revoked"
+    if status == "SUSPENDED":
+        return "License suspended"
+    if status == "EXPIRED":
+        return "License expired"
+    if status != "ACTIVE":
+        return "License is not active"
+    lic_expiry = (row["expiry_date"] or "")[:10]
+    if lic_expiry and lic_expiry < time.strftime("%Y-%m-%d"):
+        return "License expired"
+    return None
+
+
+def _business_status_error(connection, business_id):
+    if not business_id:
+        return "No business assigned"
+    row = connection.execute(
+        "SELECT status FROM businesses WHERE id = ?", (business_id,)
+    ).fetchone()
+    if not row:
+        return "Business not found"
+    status = (row["status"] or "").upper()
+    if status != "ACTIVE":
+        return "Business is " + status.lower()
+    return None
+
+
+def _business_license_error(connection, business_id):
+    """License check for an employee session through the business owner."""
+    owner = connection.execute(
+        "SELECT id, license_id, expiry_date FROM admins "
+        "WHERE business_id = ? ORDER BY CASE WHEN license_id IS NOT NULL "
+        "THEN 0 ELSE 1 END, id LIMIT 1",
+        (business_id,),
+    ).fetchone()
+    if owner:
+        return _license_error(connection, owner)
+    if get_setting(connection, "license_enforcement", "0") == "1":
+        return "No license assigned"
+    return None
+
+
+def _device_error(connection, row, admin_id, license_id):
+    device_id = row["device_id"] if "device_id" in row.keys() else None
+    if not device_id:
+        return None
+    device = connection.execute(
+        "SELECT admin_id, license_id, status FROM registered_devices "
+        "WHERE device_id = ?",
+        (device_id,),
+    ).fetchone()
+    if not device:
+        return "Device is not registered"
+    if (device["status"] or "").upper() != "ACTIVE":
+        return "This device is blocked"
+    if device["admin_id"] not in (None, 0, admin_id):
+        return "Device registered to another Admin"
+    if device["license_id"] and license_id and device["license_id"] != license_id:
+        return "Device registered to another license"
+    return None
+
+
 def _principal_dict(connection, row):
     principal_type = normalize_role(row["principal_type"])
     session_app_type = (
@@ -43,6 +125,10 @@ def _principal_dict(connection, row):
         expected_role = APP_TYPE_ROLES.get(session_app_type)
         if expected_role != principal_type:
             return None
+    else:
+        # Sessions created before app_type existed cannot be replayed in a
+        # different app; require the app type for new sessions.
+        return None
 
     principal = {
         "type": principal_type,
@@ -68,15 +154,33 @@ def _principal_dict(connection, row):
 
     if principal["type"] == "BUSINESS_ADMIN":
         account = connection.execute(
-            "SELECT id, username, status, business_id, permissions, "
-            "license_id, expiry_date FROM admins WHERE id = ?",
+            "SELECT id, username, display_name, email, phone, status, "
+            "business_id, permissions, license_id, expiry_date, role, "
+            "app_type FROM admins WHERE id = ?",
             (principal["id"],),
         ).fetchone()
-        if not account or account["status"] != "ACTIVE":
+        if not account or (account["status"] or "").upper() != "ACTIVE":
+            return None
+        if normalize_role(account["role"] or "BUSINESS_ADMIN") != "BUSINESS_ADMIN":
+            return None
+        if (account["app_type"] or "business").strip().lower() != "business":
+            return None
+
+        business_id = account["business_id"] or 0
+        if _business_status_error(connection, business_id) is not None:
+            return None
+        if _license_error(connection, account) is not None:
+            return None
+        if _device_error(
+            connection, row, account["id"], account["license_id"] or 0
+        ) is not None:
             return None
 
         principal["username"] = account["username"]
-        principal["business_id"] = account["business_id"] or 0
+        principal["display_name"] = account["display_name"] or ""
+        principal["email"] = account["email"] or ""
+        principal["phone"] = account["phone"] or ""
+        principal["business_id"] = business_id
         principal["license_id"] = account["license_id"] or 0
 
         stored = (account["permissions"] or "").strip()
@@ -86,30 +190,27 @@ def _principal_dict(connection, row):
             }
         else:
             principal["permissions"] = set(permission_codes(connection))
-
-        # License must be active and not expired when one is assigned.
-        if account["license_id"]:
-            license_row = connection.execute(
-                "SELECT status, expiry_date FROM licenses WHERE id = ?",
-                (account["license_id"],),
-            ).fetchone()
-            if not license_row or license_row["status"] not in ("ACTIVE",):
-                return None
-            expiry = license_row["expiry_date"] or ""
-            if expiry and expiry[:10] < time.strftime("%Y-%m-%d"):
-                return None
         return principal
 
     if principal["type"] == "EMPLOYEE":
         account = connection.execute(
-            "SELECT id, username, status, business_id FROM users WHERE id = ?",
+            "SELECT id, username, display_name, employee_id, status, "
+            "business_id, permissions FROM users WHERE id = ?",
             (principal["id"],),
         ).fetchone()
-        if not account or account["status"] != "ACTIVE":
+        if not account or (account["status"] or "").upper() != "ACTIVE":
+            return None
+
+        business_id = account["business_id"] or 0
+        if _business_status_error(connection, business_id) is not None:
+            return None
+        if _business_license_error(connection, business_id) is not None:
             return None
 
         principal["username"] = account["username"]
-        principal["business_id"] = account["business_id"] or 0
+        principal["display_name"] = account["display_name"] or ""
+        principal["employee_id"] = account["employee_id"] or ""
+        principal["business_id"] = business_id
 
         rows = connection.execute(
             "SELECT DISTINCT p.code FROM user_roles ur "
@@ -118,7 +219,13 @@ def _principal_dict(connection, row):
             "WHERE ur.user_id = ?",
             (principal["id"],),
         ).fetchall()
-        principal["permissions"] = {row["code"] for row in rows}
+        permissions = {row["code"] for row in rows}
+        direct = (account["permissions"] or "").strip()
+        if direct:
+            permissions |= {
+                code.strip() for code in direct.split(",") if code.strip()
+            }
+        principal["permissions"] = permissions
         return principal
 
     return None
@@ -163,6 +270,12 @@ def require_admin(principal=Depends(current_principal)):
         raise HTTPException(
             status_code=403, detail="Business Admin only"
         )
+    return principal
+
+
+def require_employee(principal=Depends(current_principal)):
+    if principal["type"] != "EMPLOYEE":
+        raise HTTPException(status_code=403, detail="Employee only")
     return principal
 
 

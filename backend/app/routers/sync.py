@@ -27,8 +27,8 @@ def push(
 
             existing = connection.execute(
                 "SELECT id, updated_at FROM sync_records "
-                "WHERE entity = ? AND entity_id = ?",
-                (record.entity, record.entity_id),
+                "WHERE business_id = ? AND entity = ? AND entity_id = ?",
+                (business_id, record.entity, record.entity_id),
             ).fetchone()
 
             incoming_time = record.updated_at or now()

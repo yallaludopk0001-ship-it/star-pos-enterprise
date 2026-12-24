@@ -1,10 +1,16 @@
 """Super Admin dashboard, platform reports and global settings."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..database import get_setting, log_activity, now, set_setting
 from ..deps import get_db, require_super_admin
-from ..schemas import ChangePasswordRequest, SettingsUpdate
+from ..schemas import (
+    BusinessCreate,
+    BusinessUpdate,
+    ChangePasswordRequest,
+    SettingsUpdate,
+    StatusRequest,
+)
 from ..security import hash_password, new_salt, verify_password
 
 router = APIRouter(
@@ -72,17 +78,179 @@ def activity(limit: int = 50, connection=Depends(get_db)):
     return [dict(row) for row in rows]
 
 
-@router.get("/businesses")
-def businesses(connection=Depends(get_db)):
-    rows = connection.execute(
+def _business_dict(connection, business_id):
+    row = connection.execute(
         "SELECT b.*, "
         "(SELECT COUNT(*) FROM branches br WHERE br.business_id = b.id) "
         "AS branch_count, "
+        "(SELECT COUNT(*) FROM warehouses w WHERE w.business_id = b.id) "
+        "AS warehouse_count, "
         "(SELECT COUNT(*) FROM users u WHERE u.business_id = b.id) "
         "AS employee_count "
-        "FROM businesses b ORDER BY b.id"
+        "FROM businesses b WHERE b.id = ?",
+        (business_id,),
+    ).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    admin = connection.execute(
+        "SELECT id, username, display_name, status, license_id, expiry_date "
+        "FROM admins WHERE business_id = ? ORDER BY id LIMIT 1",
+        (business_id,),
+    ).fetchone()
+    data["admin"] = dict(admin) if admin else None
+    license_row = None
+    admin_id = admin["id"] if admin else None
+    if admin:
+        license_row = connection.execute(
+            "SELECT id, business_id, license_key, status, expiry_date, "
+            "max_devices FROM licenses WHERE id = ? OR business_id = ? "
+            "ORDER BY id LIMIT 1",
+            (admin["license_id"] or 0, business_id),
+        ).fetchone()
+    data["license"] = dict(license_row) if license_row else None
+    return data
+
+
+@router.get("/businesses")
+def businesses(connection=Depends(get_db)):
+    rows = connection.execute(
+        "SELECT b.id FROM businesses b ORDER BY b.id"
     ).fetchall()
-    return [dict(row) for row in rows]
+    return [_business_dict(connection, row["id"]) for row in rows]
+
+
+@router.post("/businesses", status_code=201)
+def create_business_endpoint(
+    payload: BusinessCreate,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    from ..database import create_business
+
+    status = (payload.status or "ACTIVE").strip().upper()
+    if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
+        raise HTTPException(status_code=400, detail="Invalid business status")
+    with connection:
+        business_id = create_business(
+            connection,
+            payload.name.strip(),
+            payload.address,
+            payload.city,
+            payload.phone,
+        )
+        connection.execute(
+            "UPDATE businesses SET status = ? WHERE id = ?",
+            (status, business_id),
+        )
+        log_activity(
+            connection, "SUPER_ADMIN", principal["id"], business_id,
+            "BUSINESS_CREATED", "businesses", business_id,
+            payload.name.strip(),
+        )
+    return _business_dict(connection, business_id)
+
+
+@router.get("/businesses/{business_id}")
+def get_business(
+    business_id: int,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    data = _business_dict(connection, business_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Business not found")
+    return data
+
+
+@router.patch("/businesses/{business_id}")
+def update_business(
+    business_id: int,
+    payload: BusinessUpdate,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    business = connection.execute(
+        "SELECT * FROM businesses WHERE id = ?", (business_id,)
+    ).fetchone()
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+
+    data = payload.dict(exclude_unset=True)
+    sets = []
+    values = []
+    for field in ("name", "address", "city", "phone"):
+        if field in data:
+            value = data[field]
+            if field == "name" and (value is None or not str(value).strip()):
+                raise HTTPException(
+                    status_code=400, detail="Business name is required"
+                )
+            sets.append(field + " = ?")
+            values.append(value.strip() if isinstance(value, str) else value)
+
+    if "status" in data and data["status"] is not None:
+        status = str(data["status"]).strip().upper()
+        if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
+            raise HTTPException(
+                status_code=400, detail="Invalid business status"
+            )
+        sets.append("status = ?")
+        values.append(status)
+        if status != "ACTIVE":
+            connection.execute(
+                "UPDATE sessions SET revoked = 1 WHERE business_id = ? "
+                "AND principal_type IN ('BUSINESS_ADMIN', 'ADMIN', 'EMPLOYEE')",
+                (business_id,),
+            )
+
+    if sets:
+        values.append(business_id)
+        connection.execute(
+            "UPDATE businesses SET " + ", ".join(sets) + " WHERE id = ?",
+            tuple(values),
+        )
+        log_activity(
+            connection, "SUPER_ADMIN", principal["id"], business_id,
+            "BUSINESS_UPDATED", "businesses", business_id, None,
+        )
+        connection.commit()
+    return _business_dict(connection, business_id)
+
+
+@router.post("/businesses/{business_id}/status")
+def set_business_status(
+    business_id: int,
+    payload: StatusRequest,
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
+    status = payload.status.strip().upper()
+    if status not in ("ACTIVE", "SUSPENDED", "DEACTIVATED"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+
+    business = connection.execute(
+        "SELECT id FROM businesses WHERE id = ?", (business_id,)
+    ).fetchone()
+    if not business:
+        raise HTTPException(status_code=404, detail="Business not found")
+
+    with connection:
+        connection.execute(
+            "UPDATE businesses SET status = ? WHERE id = ?",
+            (status, business_id),
+        )
+        if status != "ACTIVE":
+            connection.execute(
+                "UPDATE sessions SET revoked = 1 WHERE business_id = ? "
+                "AND principal_type IN ('BUSINESS_ADMIN', 'ADMIN', 'EMPLOYEE')",
+                (business_id,),
+            )
+        log_activity(
+            connection, "SUPER_ADMIN", principal["id"], business_id,
+            "BUSINESS_" + status, "businesses", business_id, None,
+        )
+    return {"message": "Business " + status}
 
 
 @router.get("/settings")
