@@ -99,8 +99,8 @@ def setup(payload: SetupRequest, connection=Depends(get_db)):
         )
 
     salt = new_salt()
-    connection.execute(
-        "INSERT INTO super_admin (id, username, password_hash, salt, "
+    cursor = connection.execute(
+        "INSERT OR IGNORE INTO super_admin (id, username, password_hash, salt, "
         "created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)",
         (
             payload.username.strip(),
@@ -110,6 +110,11 @@ def setup(payload: SetupRequest, connection=Depends(get_db)):
             now(),
         ),
     )
+    if cursor.rowcount == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Super Admin already exists. Only one is allowed.",
+        )
     log_activity(
         connection, "SUPER_ADMIN", 1, 0,
         "SUPER_ADMIN_CREATED", "super_admin", 1,
