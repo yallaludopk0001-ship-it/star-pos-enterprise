@@ -14,6 +14,7 @@ class LoginRequest(BaseModel):
     username: str
     password: str
     device_id: Optional[str] = None
+    app_type: Optional[str] = None  # "superadmin", "business", "employee"
 
 
 class AdminCreate(BaseModel):

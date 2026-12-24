@@ -137,14 +137,25 @@ def setup(payload: SetupRequest, connection=Depends(get_db)):
 def login(payload: LoginRequest, connection=Depends(get_db)):
     username = payload.username.strip()
     device_id = payload.device_id
+    app_type = (payload.app_type or "").strip().lower()
 
-    candidates = [
-        ("super_admin", "SUPER_ADMIN"),
-        ("admins", "ADMIN"),
-        ("users", "EMPLOYEE"),
-    ]
+    # App-type based login restrictions
+    allowed_tables = []
+    if app_type == "superadmin":
+        allowed_tables = [("super_admin", "SUPER_ADMIN")]
+    elif app_type == "business":
+        allowed_tables = [("admins", "ADMIN")]
+    elif app_type == "employee":
+        allowed_tables = [("users", "EMPLOYEE")]
+    else:
+        # No app_type specified: allow all (backward compatibility)
+        allowed_tables = [
+            ("super_admin", "SUPER_ADMIN"),
+            ("admins", "ADMIN"),
+            ("users", "EMPLOYEE"),
+        ]
 
-    for table, principal_type in candidates:
+    for table, principal_type in allowed_tables:
         account = connection.execute(
             "SELECT * FROM " + table + " WHERE username = ? LIMIT 1",
             (username,),
@@ -254,6 +265,7 @@ def login(payload: LoginRequest, connection=Depends(get_db)):
             "principal_id": account["id"],
             "business_id": business_id,
             "username": username,
+            "app_type": app_type,
         }
 
     raise HTTPException(status_code=401, detail="Invalid username or password")

@@ -37,7 +37,8 @@ public class PlatformApiClient {
         String serverUrl,
         String username,
         String password,
-        String deviceId
+        String deviceId,
+        String appType
     ) {
         try {
             JSONObject body = new JSONObject();
@@ -45,6 +46,9 @@ public class PlatformApiClient {
             body.put("password", password);
             if (deviceId != null && !deviceId.isEmpty()) {
                 body.put("device_id", deviceId);
+            }
+            if (appType != null && !appType.isEmpty()) {
+                body.put("app_type", appType);
             }
             return request("POST", serverUrl, "/api/auth/login", body, null);
         } catch (Exception e) {

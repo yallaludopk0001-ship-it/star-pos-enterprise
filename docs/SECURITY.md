@@ -68,7 +68,25 @@
 - Optional hard enforcement (`license_enforcement`) blocks unlicensed Admins;
   it is off by default so existing installations keep working.
 
-## 8. Transport
+## 8. Three-App Security
+
+| App | Package | Allowed Login Types |
+|-----|---------|---------------------|
+| Super Admin | `com.starpos.superadmin` | SUPER_ADMIN only |
+| Business | `com.starpos.enterprise` | ADMIN only |
+| Employee | `com.starpos.employee` | EMPLOYEE only |
+
+- The Android client sends `app_type` with every login request.
+- The server enforces app-type restrictions: a Super Admin cannot login
+  to the Business app, an Admin cannot login to the Super Admin app,
+  and an Employee cannot login to either.
+- Each app has its own launcher and entry point; no shared activities
+  between flavors except the common platform code.
+- Admin sessions are NOT automatically restored: every app launch
+  requires fresh login (Business and Employee apps).
+- License activation is saved securely in app-private SharedPreferences.
+
+## 9. Transport
 
 - The Android sync client only accepts `https://` server URLs
   (`http://localhost` and `http://10.0.2.2` are allowed for development only).

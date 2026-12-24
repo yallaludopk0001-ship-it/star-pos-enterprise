@@ -215,6 +215,7 @@ public class SyncActivity extends Activity {
         final String url = urlInput.getText().toString().trim();
         final String username = usernameInput.getText().toString().trim();
         final String password = passwordInput.getText().toString();
+        final String appType = getString(R.string.app_type);
 
         SyncManager.setServerUrl(db(), url);
         busy = true;
@@ -223,7 +224,7 @@ public class SyncActivity extends Activity {
         new Thread(() -> {
             PlatformApiClient.Result result = new PlatformApiClient(this)
                 .login(url, username, password,
-                    DeviceIdentity.deviceId(this));
+                    DeviceIdentity.deviceId(this), appType);
 
             runOnUiThread(() -> {
                 busy = false;

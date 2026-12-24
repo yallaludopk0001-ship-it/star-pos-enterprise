@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".StarPosApplication"
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="false">
+
+        <!-- Business Entry Point: License Activation First -->
+        <activity
+            android:name=".LicenseActivationActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Business Login (shown after license activation) -->
+        <activity
+            android:name=".PlatformLoginActivity"
+            android:exported="false" />
+
+        <!-- Business Admin Activities -->
+        <activity
+            android:name=".AdminPanelActivity"
+            android:exported="false" />
+        <activity
+            android:name=".BusinessBranchActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeActivity"
+            android:exported="false" />
+        <activity
+            android:name=".RoleActivity"
+            android:exported="false" />
+
+        <!-- POS Activities -->
+        <activity
+            android:name=".BillingActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ProductActivity"
+            android:exported="false" />
+        <activity
+            android:name=".InventoryActivity"
+            android:exported="false" />
+        <activity
+            android:name=".SalesHistoryActivity"
+            android:exported="false" />
+        <activity
+            android:name=".PurchaseActivity"
+            android:exported="false" />
+        <activity
+            android:name=".SupplierActivity"
+            android:exported="false" />
+        <activity
+            android:name=".AccountsReportsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".DatabaseBackupActivity"
+            android:exported="false" />
+        <activity
+            android:name=".BranchWarehouseActivity"
+            android:exported="false" />
+
+        <!-- Sync -->
+        <activity
+            android:name=".SyncActivity"
+            android:exported="false" />
+
+    </application>
+
+</manifest>

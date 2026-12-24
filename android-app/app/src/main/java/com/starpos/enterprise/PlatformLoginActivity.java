@@ -19,7 +19,12 @@ import android.widget.Toast;
 /**
  * Entry point for the platform administration layer.
  * First run: creates the single Super Admin (owner).
- * Afterwards: logs in Super Admin, Admin or Employee.
+ * Afterwards: logs in Super Admin, Admin or Employee based on app flavor.
+ *
+ * App flavor restrictions:
+ * - superadmin app: only Super Admin can login
+ * - business app: only Admin can login
+ * - employee app: uses EmployeeLoginActivity instead
  */
 public class PlatformLoginActivity extends Activity {
 
@@ -30,6 +35,7 @@ public class PlatformLoginActivity extends Activity {
     private ProductDatabaseHelper database;
     private AuthManager auth;
     private LinearLayout container;
+    private String appType;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -37,6 +43,7 @@ public class PlatformLoginActivity extends Activity {
 
         database = new ProductDatabaseHelper(this);
         auth = new AuthManager(this);
+        appType = getString(R.string.app_type);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(242, 245, 250));
@@ -224,10 +231,25 @@ public class PlatformLoginActivity extends Activity {
         );
 
         action("LOGIN", v -> {
+            String u = username.getText().toString();
+            String p = password.getText().toString();
+
+            // Enforce app-type login restrictions
+            if ("superadmin".equals(appType)) {
+                // Super Admin app: only Super Admin can login
+                if (!auth.isSuperAdminConfigured(db())) {
+                    auth.setupSuperAdmin(db(), u, p);
+                    toast("Super Admin created. Please login.");
+                    render();
+                    return;
+                }
+            } else if ("business".equals(appType)) {
+                // Business app: only Admin can login
+                // Login attempt will be validated by AuthManager
+            }
+
             AuthManager.LoginResult result = auth.login(
-                db(),
-                username.getText().toString(),
-                password.getText().toString()
+                db(), u, p
             );
 
             toast(result.message);
@@ -240,9 +262,26 @@ public class PlatformLoginActivity extends Activity {
                 auth.getCurrentSession(db());
 
             if (session != null) {
+                // Additional flavor-based access check
+                if (!isSessionAllowedForApp(session)) {
+                    toast("This account type is not allowed in this app");
+                    auth.logout(db());
+                    return;
+                }
                 openPanel(session);
             }
         });
+    }
+
+    private boolean isSessionAllowedForApp(SessionManager.Session session) {
+        if ("superadmin".equals(appType)) {
+            return SessionManager.PRINCIPAL_SUPER_ADMIN
+                .equals(session.principalType);
+        } else if ("business".equals(appType)) {
+            return SessionManager.PRINCIPAL_ADMIN
+                .equals(session.principalType);
+        }
+        return false;
     }
 
     // =====================================================
@@ -252,11 +291,16 @@ public class PlatformLoginActivity extends Activity {
     private void openPanel(SessionManager.Session session) {
         Intent intent;
 
-        if (SessionManager.PRINCIPAL_SUPER_ADMIN
+        if ("superadmin".equals(appType)
+            && SessionManager.PRINCIPAL_SUPER_ADMIN
             .equals(session.principalType)) {
             intent = new Intent(this, SuperAdminActivity.class);
-        } else {
+        } else if ("business".equals(appType)
+            && SessionManager.PRINCIPAL_ADMIN.equals(session.principalType)) {
             intent = new Intent(this, AdminPanelActivity.class);
+        } else {
+            toast("Access denied for this app type");
+            return;
         }
 
         startActivity(intent);

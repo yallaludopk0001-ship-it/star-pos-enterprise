@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:name=".StarPosApplication"
+        android:allowBackup="true"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="false">
+
+        <!-- Employee Entry Point -->
+        <activity
+            android:name=".EmployeeLoginActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Employee Activities -->
+        <activity
+            android:name=".EmployeeDashboardActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeBillingActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeInventoryActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeSalesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeReportsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".EmployeeProfileActivity"
+            android:exported="false" />
+
+    </application>
+
+</manifest>

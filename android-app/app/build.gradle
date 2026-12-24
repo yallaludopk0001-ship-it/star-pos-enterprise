@@ -1,4 +1,3 @@
-
 plugins {
     id 'com.android.application'
 }
@@ -7,12 +6,34 @@ android {
     namespace 'com.starpos.enterprise'
     compileSdk 35
 
+    flavorDimensions "app"
+    productFlavors {
+        superadmin {
+            applicationId "com.starpos.superadmin"
+            resValue "string", "app_name", "Star POS Super Admin"
+            resValue "string", "app_type", "superadmin"
+            versionCode 4
+            versionName "1.3.0"
+        }
+        business {
+            applicationId "com.starpos.enterprise"
+            resValue "string", "app_name", "Star POS Business"
+            resValue "string", "app_type", "business"
+            versionCode 4
+            versionName "1.3.0"
+        }
+        employee {
+            applicationId "com.starpos.employee"
+            resValue "string", "app_name", "Star POS Employee"
+            resValue "string", "app_type", "employee"
+            versionCode 4
+            versionName "1.3.0"
+        }
+    }
+
     defaultConfig {
-        applicationId 'com.starpos.enterprise'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '1.3.0'
     }
 
     signingConfigs {
@@ -28,6 +49,29 @@ android {
         release {
             signingConfig signingConfigs.release
             minifyEnabled false
+        }
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'src/main/AndroidManifest.xml'
+            java.srcDirs = ['src/main/java']
+            res.srcDirs = ['src/main/res']
+        }
+        superadmin {
+            manifest.srcFile 'src/superadmin/AndroidManifest.xml'
+            java.srcDirs = ['src/superadmin/java', 'src/main/java']
+            res.srcDirs = ['src/superadmin/res', 'src/main/res']
+        }
+        business {
+            manifest.srcFile 'src/business/AndroidManifest.xml'
+            java.srcDirs = ['src/business/java', 'src/main/java']
+            res.srcDirs = ['src/business/res', 'src/main/res']
+        }
+        employee {
+            manifest.srcFile 'src/employee/AndroidManifest.xml'
+            java.srcDirs = ['src/employee/java', 'src/main/java']
+            res.srcDirs = ['src/employee/res', 'src/main/res']
         }
     }
 }

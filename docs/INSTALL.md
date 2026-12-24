@@ -1,14 +1,25 @@
 # STAR POS Enterprise Installation Guide
 
-## 1. Android app
+## Overview
 
-### Via GitHub Actions (recommended)
+Three separate APKs are built, each installable independently:
 
-Every push to `main` builds a signed release APK:
+| APK Artifact | Package | Purpose |
+|--------------|---------|---------|
+| `STAR-POS-SUPERADMIN-APK` | `com.starpos.superadmin` | Platform control - Super Admin only |
+| `STAR-POS-BUSINESS-APK` | `com.starpos.enterprise` | Shop/business management |
+| `STAR-POS-EMPLOYEE-APK` | `com.starpos.employee` | Employee task execution |
+
+## 1. Android Apps (via GitHub Actions)
+
+Every push to `main` builds three signed release APKs:
 
 1. GitHub → Actions → **STAR POS Android Build** → latest run.
-2. Download artifact **STAR-POS-RELEASE-APK**.
-3. Install `app-release.apk` on the device (allow install from this source).
+2. Download the needed artifact(s):
+   - **STAR-POS-SUPERADMIN-APK** → for the platform owner
+   - **STAR-POS-BUSINESS-APK** → for shop/business owners
+   - **STAR-POS-EMPLOYEE-APK** → for employees
+3. Install on the device (allow install from this source).
 
 Required repository secrets: `STARPOS_KEYSTORE_BASE64`,
 `STARPOS_KEYSTORE_PASSWORD`.
@@ -19,12 +30,15 @@ Required repository secrets: `STARPOS_KEYSTORE_BASE64`,
 cd android-app
 # needs Android SDK + JDK 17, Gradle 8.13
 export STARPOS_KEYSTORE_PASSWORD=...
-gradle assembleRelease
+gradle assembleSuperadminRelease assembleBusinessRelease assembleEmployeeRelease
 ```
 
-APK output: `android-app/app/build/outputs/apk/release/`.
+APK outputs:
+- `android-app/app/build/outputs/apk/superadmin/release/`
+- `android-app/app/build/outputs/apk/business/release/`
+- `android-app/app/build/outputs/apk/employee/release/`
 
-## 2. Central server
+## 2. Central Server
 
 ```bash
 cd backend
@@ -73,29 +87,50 @@ server {
 sudo certbot --nginx -d pos.example.com
 ```
 
-## 3. App configuration
+## 3. App Configuration
 
-1. Open the app → **PLATFORM ADMIN**.
+### App 1: Super Admin (`com.starpos.superadmin`)
+
+1. Open the app → Super Admin Login.
 2. First run: create the **Super Admin** (owner) account.
 3. Super Admin dashboard:
-   - **MANAGE ADMINS** → create an Admin account (business is created
-     automatically with a Main Branch and default roles).
-   - **LICENSES & DEVICES** → generate a license key.
-   - Back in the Admin screen: tap the Admin → **Assign license**.
-4. Admin logs in with their own account → **SERVER SYNC**:
-   - Server URL: `https://pos.example.com`
-   - Server username/password: the Admin's server account
-   - **LOGIN**, then **SYNC NOW**.
+   - **MANAGE ADMINS** → create an Admin account (business created automatically).
+   - **LICENSES & DEVICES** → generate a license key, set device limits.
+   - Assign license to Admin from **MANAGE ADMINS**.
+4. Super Admin controls the complete platform.
+
+### App 2: Business (`com.starpos.enterprise`)
+
+1. Open the app → **License Activation** screen.
+2. Enter License Key (from Super Admin).
+3. License verified through central server; device registered.
+4. Admin Login screen appears (every launch requires fresh login).
+5. Admin can access only their own business:
+   - Business Dashboard, Branch Management, Warehouse Management
+   - Employee Management, Role Management, Permission Management
+   - Product Management, Inventory Management, Billing
+   - Sales History, Purchase Management, Supplier Management
+   - Customer Management, Accounts and Reports
+   - Backup and Restore
+
+### App 3: Employee (`com.starpos.employee`)
+
+1. Open the app → Employee Login.
+2. Enter Username or Employee ID + Password.
+3. Employee can access only authorized features:
+   - Employee Dashboard, Billing (if authorized)
+   - Inventory (if authorized), Sales (if authorized)
+   - Reports (if authorized), Profile, Logout
 
 ## 4. Upgrade
 
 - Installing a newer APK keeps the existing database; migrations run on
-  first launch (currently version 10).
+  first launch (currently version 11).
 - Before upgrading, take a backup from **DATABASE BACKUP**.
-- Restore accepts database versions 5–10 and upgrades them in place.
+- Restore accepts database versions 5–11 and upgrades them in place.
 
-## 5. Default data
+## 5. Default Data
 
-- Database version: `10`
+- Database version: `11`
 - Warehouse: `WH-MAIN` / Branch `BR-MAIN` created automatically.
 - Every new business gets 6 default roles and a Main Branch.

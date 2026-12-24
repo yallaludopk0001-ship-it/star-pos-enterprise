@@ -1,6 +1,6 @@
 # STAR POS Enterprise Testing Report
 
-## Automated tests (run in this repository)
+## Automated Tests (run in this repository)
 
 ### Backend API (FastAPI) - 10/10 passed
 
@@ -43,27 +43,60 @@ Covered:
 - All new/changed Java files type-checked with `javac --release 11`
   against the Android API jar (Android SDK/Gradle are not available in
   this environment; GitHub Actions performs the real Gradle build).
+- Three flavor source sets (superadmin/business/employee) compile
+  successfully.
 
-## Not tested here (honest limits)
+## Not Tested Here (Honest Limits)
 
 This environment has no Android device/emulator, so UI flows could not be
-executed on-device. The GitHub Actions release build compiles and signs the
-APK; behavior below should be checked manually on a phone.
+executed on-device. The GitHub Actions release build compiles and signs
+all three APKs; behavior below should be checked manually on a phone.
 
-## Manual test checklist (device)
+## Manual Test Checklist (Device)
 
-- [ ] First launch → PLATFORM ADMIN → create Super Admin.
-- [ ] Logout, login as Super Admin.
-- [ ] Create Admin → dashboard counts increase.
-- [ ] Assign license to Admin → Admin login shows license info.
-- [ ] Suspend Admin → Admin cannot login; activate again.
-- [ ] Admin login → add branch, employee, assign Cashier role.
-- [ ] Employee login → only permitted POS buttons visible; billing opens;
-      branch management not visible.
-- [ ] Admin A and Admin B on the same device: each sees only own branches,
-      employees and roles.
-- [ ] Wrong password 5x → 15-minute lockout.
-- [ ] Existing POS features still work: products, billing, sales history,
-      purchase, supplier, reports, backup/restore.
-- [ ] Server sync: configure URL → login → SYNC NOW → pending count 0.
-- [ ] Offline operations: turn off internet, make a sale, sync later.
+### App 1: Super Admin
+- [ ] First launch → create Super Admin account.
+- [ ] Login as Super Admin (every launch).
+- [ ] Create Admin account → business auto-created.
+- [ ] Generate license key → assign to Admin.
+- [ ] Set license expiry and device limits.
+- [ ] Block/revoke device.
+- [ ] View all businesses, branches, employees.
+- [ ] Platform reports and activity logs.
+- [ ] Suspend/reactivate Admin.
+
+### App 2: Business
+- [ ] First launch → License Activation screen.
+- [ ] Enter license key → verified through server.
+- [ ] Device registered.
+- [ ] Admin login (every launch, no session restore).
+- [ ] Forgot Password flow.
+- [ ] Business Dashboard, Branch Management, Warehouse Management.
+- [ ] Employee Management, Role Management, Permission Management.
+- [ ] Product Management (auto codes, barcode, pack size).
+- [ ] Inventory Management (adjustments, alerts, valuation).
+- [ ] Billing / New Sale.
+- [ ] Sales History, Purchase Management.
+- [ ] Supplier Management, Customer Management.
+- [ ] Accounts and Reports.
+- [ ] Backup and Restore.
+- [ ] Data isolation: Admin cannot see another Admin's business.
+
+### App 3: Employee
+- [ ] Employee login (Username or Employee ID + Password).
+- [ ] Employee Dashboard with permission-gated actions.
+- [ ] Billing (if authorized), Inventory view (if authorized).
+- [ ] Sales history (if authorized).
+- [ ] Reports (if authorized).
+- [ ] Profile, Logout.
+- [ ] Cannot access unauthorized features.
+
+### Cross-App Tests
+- [ ] License expiry blocks Admin login.
+- [ ] License revocation blocks access.
+- [ ] Device limit prevents additional device registration.
+- [ ] Multiple businesses on same server: isolation maintained.
+- [ ] Multiple branches per business: correct data attribution.
+- [ ] Offline operations: POS works without internet, sync when online.
+- [ ] Data synchronization: push/pull between device and server.
+- [ ] Existing POS features still work after migration.
