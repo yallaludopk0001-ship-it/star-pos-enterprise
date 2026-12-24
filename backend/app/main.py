@@ -1,8 +1,11 @@
 """STAR POS Enterprise central server API."""
 
-from fastapi import Depends, FastAPI
+import os
 
-from .database import init_db, permission_codes
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from .database import connect, init_db, permission_codes
 from .deps import current_principal, get_db
 from .routers import (
     admins,
@@ -22,6 +25,21 @@ app = FastAPI(
     version="2.0.0",
 )
 
+# CORS: configurable for deployed admin tools. Mobile apps use native HTTP clients.
+_cors_origins = [
+    o.strip()
+    for o in (os.environ.get("CORS_ORIGINS") or "").split(",")
+    if o.strip()
+]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
 
 @app.on_event("startup")
 def startup():
@@ -40,7 +58,20 @@ def home():
 
 @app.get("/health")
 def health():
-    return {"status": "healthy"}
+    """Readiness/health check. Verifies DB connectivity."""
+    try:
+        conn = connect()
+        try:
+            conn.execute("SELECT 1")
+        finally:
+            conn.close()
+        return {"status": "healthy", "database": "ok"}
+    except Exception as e:
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            status_code=503,
+            content={"status": "unhealthy", "database": "error"},
+        )
 
 
 @app.get("/api/permissions")
