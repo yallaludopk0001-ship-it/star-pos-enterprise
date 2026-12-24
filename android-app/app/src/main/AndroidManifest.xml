@@ -6,7 +6,7 @@
     <application
         android:name=".StarPosApplication"
         android:allowBackup="true"
-        android:label="STAR POS"
+
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
 
