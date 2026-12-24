@@ -41,7 +41,7 @@ public class AuthManager {
         try {
             c = db.rawQuery("SELECT COUNT(*) FROM super_admin", null);
             return c.moveToFirst() && c.getInt(0) > 0;
-        } catch (android.database.SQLiteException e) {
+        } catch (android.database.SQLException e) {
             // The local super_admin table is created by the central-server
             // bootstrap flow. On a fresh install it does not exist yet, so
             // the Super Admin is not configured.
