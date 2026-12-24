@@ -146,6 +146,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     principal_id INTEGER NOT NULL,
     business_id INTEGER,
     device_id TEXT,
+    app_type TEXT,
     created_at INTEGER,
     expires_at INTEGER,
     revoked INTEGER DEFAULT 0

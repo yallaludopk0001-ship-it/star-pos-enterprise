@@ -75,6 +75,13 @@ class DeviceRegister(BaseModel):
     app_version: Optional[str] = None
 
 
+class LicenseActivate(BaseModel):
+    license_key: str
+    device_id: str
+    device_name: Optional[str] = None
+    app_version: Optional[str] = None
+
+
 class BranchCreate(BaseModel):
     name: str = Field(..., min_length=1)
     address: Optional[str] = None

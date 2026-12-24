@@ -11,7 +11,10 @@ VALID_STATUS = {"ACTIVE", "BLOCKED", "REVOKED"}
 
 
 @router.get("")
-def list_devices(connection=Depends(get_db)):
+def list_devices(
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
     rows = connection.execute(
         "SELECT d.*, IFNULL(a.display_name, '') AS admin_name, "
         "IFNULL(l.license_key, '') AS license_key "
@@ -57,9 +60,9 @@ def register(
     principal=Depends(current_principal),
     connection=Depends(get_db),
 ):
-    if principal["type"] != "ADMIN":
+    if principal["type"] != "BUSINESS_ADMIN":
         raise HTTPException(
-            status_code=403, detail="Admin device registration only"
+            status_code=403, detail="Business Admin device registration only"
         )
 
     license_row = connection.execute(
@@ -136,7 +139,8 @@ def register(
         ),
     )
     log_activity(
-        connection, "ADMIN", principal["id"], principal["business_id"],
+        connection, "BUSINESS_ADMIN", principal["id"],
+        principal["business_id"],
         "DEVICE_REGISTERED", "registered_devices", cursor.lastrowid,
         payload.device_id,
     )

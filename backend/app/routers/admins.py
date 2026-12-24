@@ -194,7 +194,7 @@ def set_status(
     if status != "ACTIVE":
         connection.execute(
             "UPDATE sessions SET revoked = 1 "
-            "WHERE principal_type = 'ADMIN' AND principal_id = ?",
+            "WHERE principal_type IN ('BUSINESS_ADMIN', 'ADMIN') AND principal_id = ?",
             (admin_id,),
         )
 
@@ -224,7 +224,7 @@ def reset_password(
 
     connection.execute(
         "UPDATE sessions SET revoked = 1 "
-        "WHERE principal_type = 'ADMIN' AND principal_id = ?",
+        "WHERE principal_type IN ('BUSINESS_ADMIN', 'ADMIN') AND principal_id = ?",
         (admin_id,),
     )
     log_activity(

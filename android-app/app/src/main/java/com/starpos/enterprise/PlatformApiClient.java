@@ -56,6 +56,35 @@ public class PlatformApiClient {
         }
     }
 
+    /**
+     * First-run Business app license activation: verifies the key on the
+     * central server and registers this device against the license.
+     */
+    public Result activateLicense(
+        String serverUrl,
+        String licenseKey,
+        String deviceId,
+        String deviceName,
+        String appVersion
+    ) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("license_key", licenseKey);
+            body.put("device_id", deviceId);
+            if (deviceName != null && !deviceName.isEmpty()) {
+                body.put("device_name", deviceName);
+            }
+            if (appVersion != null && !appVersion.isEmpty()) {
+                body.put("app_version", appVersion);
+            }
+            return request(
+                "POST", serverUrl, "/api/licenses/activate", body, null
+            );
+        } catch (Exception e) {
+            return failure("Activation error: " + e.getMessage());
+        }
+    }
+
     public Result push(
         String serverUrl,
         String token,

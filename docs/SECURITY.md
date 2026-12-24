@@ -4,14 +4,17 @@
 
 | Role | Scope | Created by |
 |---|---|---|
-| Super Admin (owner) | Whole platform | First-run setup only, exactly one |
-| Admin | Own business | Super Admin |
-| Employee | Own business + branch | Admin |
+| Super Admin (`SUPER_ADMIN`) | Whole platform | First-run setup only, exactly one |
+| Business Admin (`BUSINESS_ADMIN`) | Own business | Super Admin |
+| Employee (`EMPLOYEE`) | Own business + branch | Business Admin |
 
 - `super_admin` is a single-row table (`id INTEGER PRIMARY KEY CHECK(id = 1)`),
   so a second Super Admin is impossible at the database level.
-- Login checks tables in order Super Admin → Admin → Employee; usernames are
-  unique across all three (checked on creation).
+- Login is role-scoped by the required `app_type`: `superadmin` only checks
+  `super_admin`, `business` only checks `admins`, and `employee` only checks
+  `users`. Usernames are unique across all three (checked on creation).
+- Missing/invalid `app_type` returns `400`; valid credentials for the wrong
+  app return `403` with a clear message naming the correct app.
 - No Admin or employee can create/modify the Super Admin: only the Super Admin
   APIs can change platform settings and Admin accounts, and the setup endpoint
   refuses once the owner exists.
@@ -28,7 +31,12 @@
 - 256-bit random opaque tokens (`SecureRandom`).
 - The database stores only `SHA-256(token)`; a DB leak does not leak tokens.
 - 12-hour expiry, explicit revoke, per-account revoke-all.
+- Each session row stores the `app_type` that created it; a token whose
+  principal role does not match its bound `app_type` is rejected.
 - Tokens are kept in app-private `SharedPreferences`.
+- Business and Employee login sessions are cleared at app launch (no
+  automatic session restore); license activation is stored separately and
+  remains saved.
 
 ## 4. Login protection
 
@@ -70,21 +78,25 @@
 
 ## 8. Three-App Security
 
-| App | Package | Allowed Login Types |
-|-----|---------|---------------------|
-| Super Admin | `com.starpos.superadmin` | SUPER_ADMIN only |
-| Business | `com.starpos.enterprise` | ADMIN only |
-| Employee | `com.starpos.employee` | EMPLOYEE only |
+| App | Package | `app_type` | Allowed Login Types |
+|-----|---------|------------|---------------------|
+| Super Admin | `com.starpos.superadmin` | `superadmin` | `SUPER_ADMIN` only |
+| Business | `com.starpos.enterprise` | `business` | `BUSINESS_ADMIN` only |
+| Employee | `com.starpos.employee` | `employee` | `EMPLOYEE` only |
 
 - The Android client sends `app_type` with every login request.
-- The server enforces app-type restrictions: a Super Admin cannot login
-  to the Business app, an Admin cannot login to the Super Admin app,
-  and an Employee cannot login to either.
-- Each app has its own launcher and entry point; no shared activities
-  between flavors except the common platform code.
-- Admin sessions are NOT automatically restored: every app launch
-  requires fresh login (Business and Employee apps).
-- License activation is saved securely in app-private SharedPreferences.
+- The server requires `app_type` and enforces the mapping above: a Super
+  Admin cannot login to the Business app, a Business Admin cannot login to
+  the Super Admin app, and an Employee cannot login to either admin app.
+- Sessions are bound to `app_type`; Super Admin APIs require `SUPER_ADMIN`,
+  and business APIs are scoped to the token's `business_id`.
+- Each app has its own launcher and entry point.
+- Admin sessions are NOT automatically restored: every Business app launch
+  revokes the previous Admin session and requires fresh login. Employee
+  sessions are also cleared on launch.
+- License activation in the Business app calls `POST /api/licenses/activate`
+  on the central server (key verification + device registration) before
+  saving the activation in app-private SharedPreferences.
 
 ## 9. Transport
 

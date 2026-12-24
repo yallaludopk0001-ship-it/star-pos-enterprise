@@ -25,10 +25,13 @@ import java.util.List;
  */
 public class SuperAdminActivity extends Activity {
 
-    private static final int COLOR_TITLE = Color.rgb(20, 50, 90);
-    private static final int COLOR_MUTED = Color.rgb(107, 114, 128);
-    private static final int COLOR_NAV = Color.rgb(20, 65, 110);
-    private static final int COLOR_TEXT = Color.rgb(31, 41, 55);
+    // Dark navy professional admin theme
+    private static final int COLOR_BG = Color.rgb(11, 31, 58);
+    private static final int COLOR_CARD = Color.rgb(18, 43, 74);
+    private static final int COLOR_TITLE = Color.WHITE;
+    private static final int COLOR_MUTED = Color.rgb(148, 163, 184);
+    private static final int COLOR_NAV = Color.rgb(37, 99, 235);
+    private static final int COLOR_TEXT = Color.rgb(226, 232, 240);
 
     private ProductDatabaseHelper database;
     private AuthManager auth;
@@ -58,7 +61,7 @@ public class SuperAdminActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(20), dp(16), dp(30));
-        root.setBackgroundColor(Color.rgb(242, 245, 250));
+        root.setBackgroundColor(COLOR_BG);
         scroll.addView(root);
         setContentView(scroll);
 
@@ -88,7 +91,7 @@ public class SuperAdminActivity extends Activity {
             PlatformRepository.getSuperAdmin(db());
 
         TextView title = new TextView(this);
-        title.setText("SUPER ADMIN");
+        title.setText("STAR POS SUPER ADMIN");
         title.setTextSize(26);
         title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(COLOR_TITLE);
@@ -111,24 +114,26 @@ public class SuperAdminActivity extends Activity {
         PlatformRepository.DashboardCounts counts =
             PlatformRepository.getDashboardCounts(db());
 
-        statCard("Admins", counts.totalAdmins +
-            "  (active " + counts.activeAdmins +
-            ", suspended " + counts.suspendedAdmins + ")");
-        statCard("Users / Employees", String.valueOf(counts.totalUsers));
-        statCard("Businesses", String.valueOf(counts.totalBusinesses));
-        statCard("Branches", String.valueOf(counts.totalBranches));
-        statCard("Applications (devices)",
+        statCard("Total Businesses", String.valueOf(counts.totalBusinesses));
+        statCard("Total Admins", counts.totalAdmins +
+            "  (active " + counts.activeAdmins + ")");
+        statCard("Total Employees", String.valueOf(counts.totalUsers));
+        statCard("Active Licenses", String.valueOf(counts.activeLicenses));
+        statCard("Expired Licenses", String.valueOf(counts.expiredLicenses));
+        statCard("Registered Devices",
             String.valueOf(counts.totalApplications));
-        statCard("Licenses", "active " + counts.activeLicenses +
-            ", expired " + counts.expiredLicenses);
+        statCard("Suspended Accounts",
+            String.valueOf(counts.suspendedAdmins));
 
-        navButton("MANAGE ADMINS", v ->
+        navButton("MANAGE BUSINESS ADMINS", v ->
             startActivity(new Intent(this, AdminManagementActivity.class)));
 
         navButton("LICENSES & DEVICES", v ->
             startActivity(new Intent(this, LicenseActivity.class)));
 
-        navButton("PLATFORM REPORT", v -> showPlatformReport());
+        navButton("PLATFORM REPORTS", v -> showPlatformReport());
+
+        navButton("ACTIVITY LOGS", v -> showActivityLogs());
 
         navButton("GLOBAL SETTINGS", v -> showGlobalSettings());
 
@@ -140,7 +145,7 @@ public class SuperAdminActivity extends Activity {
             finish();
         });
 
-        root.addView(sectionTitle("RECENT ACTIVITIES"));
+        root.addView(sectionTitle("RECENT ACTIVITY LOGS"));
 
         List<PlatformRepository.ActivityRow> activities =
             PlatformRepository.getActivities(db(), 0, 15);
@@ -163,7 +168,7 @@ public class SuperAdminActivity extends Activity {
     private void statCard(String label, String value) {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setBackgroundColor(Color.WHITE);
+        card.setBackgroundColor(COLOR_CARD);
         card.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         TextView name = new TextView(this);
@@ -232,7 +237,7 @@ public class SuperAdminActivity extends Activity {
         t.setText(text);
         t.setTextSize(13);
         t.setTextColor(color);
-        t.setBackgroundColor(Color.WHITE);
+        t.setBackgroundColor(COLOR_CARD);
         t.setPadding(dp(12), dp(10), dp(12), dp(10));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -279,6 +284,39 @@ public class SuperAdminActivity extends Activity {
 
         new AlertDialog.Builder(this)
             .setTitle("PLATFORM REPORT")
+            .setMessage(sb.toString())
+            .setPositiveButton("CLOSE", null)
+            .show();
+    }
+
+    private void showActivityLogs() {
+        List<PlatformRepository.ActivityRow> rows =
+            PlatformRepository.getActivities(db(), 0, 100);
+
+        if (rows.isEmpty()) {
+            new AlertDialog.Builder(this)
+                .setTitle("ACTIVITY LOGS")
+                .setMessage("No activity recorded yet.")
+                .setPositiveButton("CLOSE", null)
+                .show();
+            return;
+        }
+
+        StringBuilder sb = new StringBuilder();
+        for (PlatformRepository.ActivityRow a : rows) {
+            sb.append(a.createdAt).append("  |  ").append(a.action)
+                .append("\n").append(a.actorType);
+            if (a.businessName != null && !a.businessName.isEmpty()) {
+                sb.append("  |  ").append(a.businessName);
+            }
+            if (a.details != null && !a.details.isEmpty()) {
+                sb.append("\n").append(a.details);
+            }
+            sb.append("\n\n");
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("ACTIVITY LOGS")
             .setMessage(sb.toString())
             .setPositiveButton("CLOSE", null)
             .show();

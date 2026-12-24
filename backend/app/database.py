@@ -71,11 +71,22 @@ def now():
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def ensure_migrations(connection):
+    """Additive migrations for databases created by earlier versions."""
+    session_columns = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(sessions)").fetchall()
+    }
+    if "app_type" not in session_columns:
+        connection.execute("ALTER TABLE sessions ADD COLUMN app_type TEXT")
+
+
 def init_db(path=None):
     connection = connect(path)
     try:
         with open(SCHEMA_PATH, "r", encoding="utf-8") as schema:
             connection.executescript(schema.read())
+        ensure_migrations(connection)
         seed_permissions(connection)
         connection.commit()
     finally:

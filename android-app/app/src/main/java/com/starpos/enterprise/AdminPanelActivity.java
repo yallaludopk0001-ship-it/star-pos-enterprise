@@ -24,11 +24,13 @@ import java.util.Locale;
  */
 public class AdminPanelActivity extends Activity {
 
-    private static final int COLOR_TITLE = Color.rgb(20, 50, 90);
-    private static final int COLOR_MUTED = Color.rgb(107, 114, 128);
-    private static final int COLOR_NAV = Color.rgb(20, 65, 110);
+    // Retail / POS theme for STAR POS BUSINESS
+    private static final int COLOR_BG = Color.rgb(255, 247, 237);
+    private static final int COLOR_TITLE = Color.rgb(124, 45, 18);
+    private static final int COLOR_MUTED = Color.rgb(120, 113, 108);
+    private static final int COLOR_NAV = Color.rgb(234, 88, 12);
     private static final int COLOR_TEXT = Color.rgb(31, 41, 55);
-    private static final int COLOR_OK = Color.rgb(46, 125, 50);
+    private static final int COLOR_OK = Color.rgb(22, 163, 74);
 
     private ProductDatabaseHelper database;
     private AuthManager auth;
@@ -59,7 +61,7 @@ public class AdminPanelActivity extends Activity {
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(20), dp(16), dp(30));
-        root.setBackgroundColor(Color.rgb(242, 245, 250));
+        root.setBackgroundColor(COLOR_BG);
         scroll.addView(root);
         setContentView(scroll);
 
@@ -106,7 +108,7 @@ public class AdminPanelActivity extends Activity {
         }
 
         TextView title = new TextView(this);
-        title.setText(isAdmin() ? "ADMIN PANEL" : "EMPLOYEE PANEL");
+        title.setText(isAdmin() ? "STAR POS BUSINESS" : "EMPLOYEE PANEL");
         title.setTextSize(26);
         title.setTypeface(null, Typeface.BOLD);
         title.setTextColor(COLOR_TITLE);
@@ -115,7 +117,8 @@ public class AdminPanelActivity extends Activity {
 
         TextView subtitle = new TextView(this);
         subtitle.setText(
-            "Business: " + businessName + "\n" +
+            (isAdmin() ? "Business Administration" : "Employee Access") +
+            "\nBusiness: " + businessName + "\n" +
             "Signed in as " + session.principalType.replace("_", " ") +
             " #" + session.principalId
         );
@@ -168,15 +171,15 @@ public class AdminPanelActivity extends Activity {
 
     private void addShortcuts() {
         String[][] shortcuts = {
-            {"BILLING_CREATE", "NEW SALE (BILLING)", "billing"},
-            {"SALES_VIEW", "SALES HISTORY", "sales"},
+            {"BILLING_CREATE", "BILLING / NEW SALE", "billing"},
+            {"SALES_VIEW", "SALES", "sales"},
             {"PRODUCTS_VIEW", "PRODUCTS", "products"},
             {"INVENTORY_VIEW", "INVENTORY", "inventory"},
             {"PURCHASES_VIEW", "PURCHASES", "purchases"},
-            {"SUPPLIERS_MANAGE", "SUPPLIERS", "suppliers"},
+            {"CUSTOMERS_MANAGE", "CUSTOMERS & SUPPLIERS", "suppliers"},
             {"REPORTS_VIEW", "ACCOUNTS & REPORTS", "accounts"},
-            {"WAREHOUSE_MANAGE", "BRANCH & WAREHOUSE", "warehouse"},
-            {"BACKUP_MANAGE", "DATABASE BACKUP", "backup"}
+            {"WAREHOUSE_MANAGE", "BRANCHES & WAREHOUSES", "warehouse"},
+            {"BACKUP_MANAGE", "BACKUP & RESTORE", "backup"}
         };
 
         boolean headerAdded = false;

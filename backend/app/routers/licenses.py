@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..database import log_activity, now
 from ..deps import current_principal, get_db, require_super_admin
-from ..schemas import LicenseCreate, LicenseValidate
+from ..schemas import LicenseActivate, LicenseCreate, LicenseValidate
 
 router = APIRouter(prefix="/api/licenses", tags=["licenses"])
 
@@ -76,7 +76,10 @@ def create_license(
 
 
 @router.get("")
-def list_licenses(connection=Depends(get_db)):
+def list_licenses(
+    principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
     today = now()[:10]
     rows = connection.execute(
         "SELECT l.id, l.license_key, l.status, l.activation_date, "
@@ -99,6 +102,123 @@ def list_licenses(connection=Depends(get_db)):
             data["status"] = "EXPIRED"
         result.append(data)
     return result
+
+
+@router.post("/activate")
+def activate_license(
+    payload: LicenseActivate,
+    connection=Depends(get_db),
+):
+    """First-run activation from the Business app (before Admin login).
+
+    Verifies the license key on the central server and registers/binds this
+    device against the license and its assigned Admin.
+    """
+    key = (payload.license_key or "").strip().upper()
+    device_id = (payload.device_id or "").strip()
+
+    if not is_valid_format(key):
+        raise HTTPException(status_code=400, detail="Invalid license key format")
+    if not device_id:
+        raise HTTPException(status_code=400, detail="device_id is required")
+
+    row = connection.execute(
+        "SELECT * FROM licenses WHERE license_key = ?", (key,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="License not found")
+    if row["status"] == "REVOKED":
+        raise HTTPException(status_code=403, detail="License revoked")
+    if row["status"] == "SUSPENDED":
+        raise HTTPException(status_code=403, detail="License suspended")
+    if row["status"] not in ("ACTIVE", "UNUSED"):
+        raise HTTPException(status_code=403, detail="License is not active")
+
+    expiry = (row["expiry_date"] or "")[:10]
+    if expiry and expiry < now()[:10]:
+        raise HTTPException(status_code=403, detail="License expired")
+
+    existing = connection.execute(
+        "SELECT * FROM registered_devices WHERE device_id = ?", (device_id,)
+    ).fetchone()
+
+    license_admin_id = row["admin_id"] or None
+    business_id = row["business_id"] or 0
+    max_devices = max(1, row["max_devices"] or 1)
+
+    with connection:
+        if existing:
+            if existing["status"] in ("BLOCKED", "REVOKED"):
+                raise HTTPException(
+                    status_code=403,
+                    detail="This device is " + existing["status"].lower(),
+                )
+            if existing["license_id"] and existing["license_id"] != row["id"]:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Device is registered to another license",
+                )
+            if (existing["admin_id"] and license_admin_id
+                    and existing["admin_id"] != license_admin_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="Device is registered to another Admin",
+                )
+            connection.execute(
+                "UPDATE registered_devices SET admin_id = ?, license_id = ?, "
+                "device_name = ?, app_version = ?, status = 'ACTIVE', "
+                "last_seen_at = ? WHERE id = ?",
+                (
+                    license_admin_id or existing["admin_id"],
+                    row["id"],
+                    payload.device_name or existing["device_name"],
+                    payload.app_version or existing["app_version"],
+                    now(),
+                    existing["id"],
+                ),
+            )
+            device_row_id = existing["id"]
+        else:
+            active = connection.execute(
+                "SELECT COUNT(*) c FROM registered_devices "
+                "WHERE license_id = ? AND status = 'ACTIVE'",
+                (row["id"],),
+            ).fetchone()["c"]
+            if active >= max_devices:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Device limit reached for this license",
+                )
+            cursor = connection.execute(
+                "INSERT INTO registered_devices (device_id, admin_id, "
+                "license_id, device_name, app_version, status, "
+                "registered_at, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
+                (
+                    device_id,
+                    license_admin_id,
+                    row["id"],
+                    payload.device_name,
+                    payload.app_version,
+                    now(),
+                    now(),
+                ),
+            )
+            device_row_id = cursor.lastrowid
+
+        log_activity(
+            connection, "SYSTEM", 0, business_id,
+            "LICENSE_ACTIVATED", "registered_devices", device_row_id,
+            "license_id=%d device_id=%s" % (row["id"], device_id),
+        )
+
+    return {
+        "activated": True,
+        "message": "License verified and device registered",
+        "license_status": row["status"],
+        "expiry_date": row["expiry_date"],
+        "max_devices": max_devices,
+    }
 
 
 @router.post("/{license_id}/status")

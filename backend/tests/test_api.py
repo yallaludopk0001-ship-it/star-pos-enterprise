@@ -50,17 +50,20 @@ def test_01_setup_super_admin():
 def test_02_login():
     wrong = client.post(
         "/api/auth/login",
-        json={"username": "owner", "password": "wrong"},
+        json={"username": "owner", "password": "wrong",
+              "app_type": "superadmin"},
     )
     assert wrong.status_code == 401
 
     ok = client.post(
         "/api/auth/login",
-        json={"username": "owner", "password": "owner123"},
+        json={"username": "owner", "password": "owner123",
+              "app_type": "superadmin"},
     )
     assert ok.status_code == 200, ok.text
     state["super_token"] = ok.json()["token"]
     assert ok.json()["principal_type"] == "SUPER_ADMIN"
+    assert ok.json()["app_type"] == "superadmin"
 
 
 # =====================================================
@@ -140,15 +143,20 @@ def test_04_create_admins():
 def test_05_admin_login_and_isolation():
     login1 = client.post(
         "/api/auth/login",
-        json={"username": "admin1", "password": "admin123"},
+        json={"username": "admin1", "password": "admin123",
+              "app_type": "business"},
     )
     assert login1.status_code == 200, login1.text
     state["admin1_token"] = login1.json()["token"]
+    assert login1.json()["principal_type"] == "BUSINESS_ADMIN"
+    assert login1.json()["app_type"] == "business"
 
     login2 = client.post(
         "/api/auth/login",
-        json={"username": "admin2", "password": "admin123"},
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "business"},
     )
+    assert login2.status_code == 200, login2.text
     state["admin2_token"] = login2.json()["token"]
 
     branch1 = client.post(
@@ -214,11 +222,13 @@ def test_06_employees_and_roles():
 
     employee_login = client.post(
         "/api/auth/login",
-        json={"username": "cashier1", "password": "cashier123"},
+        json={"username": "cashier1", "password": "cashier123",
+              "app_type": "employee"},
     )
     assert employee_login.status_code == 200, employee_login.text
     state["employee_token"] = employee_login.json()["token"]
     assert employee_login.json()["principal_type"] == "EMPLOYEE"
+    assert employee_login.json()["app_type"] == "employee"
 
     check = client.get(
         "/api/permissions/check?code=BILLING_CREATE",
@@ -331,7 +341,8 @@ def test_08_admin_suspension():
     # Login blocked
     blocked = client.post(
         "/api/auth/login",
-        json={"username": "admin1", "password": "admin123"},
+        json={"username": "admin1", "password": "admin123",
+              "app_type": "business"},
     )
     assert blocked.status_code == 403
 
@@ -370,7 +381,8 @@ def test_09_sync():
     # Other business sees nothing.
     relogin = client.post(
         "/api/auth/login",
-        json={"username": "admin1", "password": "admin123"},
+        json={"username": "admin1", "password": "admin123",
+              "app_type": "business"},
     )
     assert relogin.status_code == 200, relogin.text
     other = client.get(
@@ -397,3 +409,281 @@ def test_10_authorization():
         "/api/business/users", headers=auth(state["employee_token"])
     )
     assert employee_cannot_admin.status_code == 403
+
+
+# =====================================================
+# 11. STRICT APP-TYPE / ROLE SEPARATION
+# =====================================================
+
+def test_11_missing_or_invalid_app_type():
+    missing = client.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": "owner123"},
+    )
+    assert missing.status_code == 400
+    assert "app_type" in missing.json()["detail"]
+
+    invalid = client.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": "owner123",
+              "app_type": "unknown"},
+    )
+    assert invalid.status_code == 400
+    assert "app_type" in invalid.json()["detail"]
+
+
+def test_12_super_admin_only_in_superadmin_app():
+    # Case A: Super Admin credentials in Super Admin app succeed.
+    ok = client.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": "owner123",
+              "app_type": "superadmin"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["principal_type"] == "SUPER_ADMIN"
+
+    # Case D: Super Admin credentials in Business app are rejected.
+    wrong_business = client.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": "owner123",
+              "app_type": "business"},
+    )
+    assert wrong_business.status_code == 403
+    detail = wrong_business.json()["detail"]
+    assert "Super Admin" in detail
+    assert "STAR POS SUPER ADMIN" in detail
+
+    # Case D2: Super Admin credentials in Employee app are rejected.
+    wrong_employee = client.post(
+        "/api/auth/login",
+        json={"username": "owner", "password": "owner123",
+              "app_type": "employee"},
+    )
+    assert wrong_employee.status_code == 403
+    assert "Super Admin" in wrong_employee.json()["detail"]
+
+
+def test_13_business_admin_only_in_business_app():
+    # Case B: Business Admin credentials in Business app succeed.
+    ok = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "business"},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["principal_type"] == "BUSINESS_ADMIN"
+    me = client.get("/api/auth/me", headers=auth(ok.json()["token"]))
+    assert me.status_code == 200
+    assert me.json()["principal_type"] == "BUSINESS_ADMIN"
+    assert me.json()["app_type"] == "business"
+
+    # Case C: Business Admin credentials in Super Admin app rejected.
+    wrong_super = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "superadmin"},
+    )
+    assert wrong_super.status_code == 403
+    detail = wrong_super.json()["detail"]
+    assert "Business Admin" in detail
+    assert "STAR POS BUSINESS" in detail
+
+    # Business Admin cannot use the Employee app either.
+    wrong_employee = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "employee"},
+    )
+    assert wrong_employee.status_code == 403
+    assert "Business Admin" in wrong_employee.json()["detail"]
+
+
+def test_14_employee_rejected_in_both_admin_apps():
+    # Case E: Employee credentials rejected in Super Admin and Business apps.
+    for app_type in ("superadmin", "business"):
+        rejected = client.post(
+            "/api/auth/login",
+            json={"username": "cashier1", "password": "cashier123",
+                  "app_type": app_type},
+        )
+        assert rejected.status_code == 403, app_type
+        detail = rejected.json()["detail"]
+        assert "Employee" in detail
+        assert "STAR POS EMPLOYEE" in detail
+
+    # Employee app remains the only accepted employee app.
+    allowed = client.post(
+        "/api/auth/login",
+        json={"username": "cashier1", "password": "cashier123",
+              "app_type": "employee"},
+    )
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["principal_type"] == "EMPLOYEE"
+
+
+def test_15_sessions_and_protected_routes_are_role_and_app_bound():
+    # Each login issues a distinct session token (no shared persistent token).
+    first = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "business"},
+    )
+    second = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "app_type": "business"},
+    )
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["token"] != second.json()["token"]
+    assert first.json()["session_id"] != second.json()["session_id"]
+
+    # Super Admin APIs reject Business Admin and Employee tokens.
+    for token in (state["admin2_token"], state["employee_token"]):
+        assert client.get(
+            "/api/superadmin/dashboard", headers=auth(token)
+        ).status_code == 403
+        assert client.get(
+            "/api/admins", headers=auth(token)
+        ).status_code == 403
+        assert client.get(
+            "/api/licenses", headers=auth(token)
+        ).status_code == 403
+        assert client.get(
+            "/api/devices", headers=auth(token)
+        ).status_code == 403
+
+    # License and device listings are not public.
+    assert client.get("/api/licenses").status_code == 401
+    assert client.get("/api/devices").status_code == 401
+
+    # Super Admin token cannot use business-scoped APIs.
+    assert client.get(
+        "/api/business/me", headers=auth(state["super_token"])
+    ).status_code == 403
+
+    # Logout revokes the token immediately.
+    token = first.json()["token"]
+    assert client.post(
+        "/api/auth/logout", headers=auth(token)
+    ).status_code == 200
+    assert client.get(
+        "/api/auth/me", headers=auth(token)
+    ).status_code == 401
+
+
+# =====================================================
+# 16. BUSINESS APP LICENSE ACTIVATION (CENTRAL SERVER)
+# =====================================================
+
+def test_16_license_activation_verifies_and_registers_device():
+    created = client.post(
+        "/api/licenses",
+        headers=auth(state["super_token"]),
+        json={"expiry_date": "2099-12-31", "max_devices": 1},
+    )
+    assert created.status_code == 201, created.text
+    license_id = created.json()["id"]
+    license_key = created.json()["license_key"]
+
+    assigned = client.post(
+        "/api/admins/%d/license" % state["admin2_id"],
+        headers=auth(state["super_token"]),
+        json={"license_id": license_id},
+    )
+    assert assigned.status_code == 200, assigned.text
+
+    invalid = client.post(
+        "/api/licenses/activate",
+        json={"license_key": "STAR-AAAA-BBBB-CCCC-DDDD",
+              "device_id": "activate-dev-1"},
+    )
+    assert invalid.status_code == 400
+
+    activated = client.post(
+        "/api/licenses/activate",
+        json={"license_key": license_key,
+              "device_id": "activate-dev-1",
+              "device_name": "Counter Tablet",
+              "app_version": "1.3.0"},
+    )
+    assert activated.status_code == 200, activated.text
+    assert activated.json()["activated"] is True
+
+    # Same device can re-activate (idempotent), a second device hits limit.
+    again = client.post(
+        "/api/licenses/activate",
+        json={"license_key": license_key,
+              "device_id": "activate-dev-1"},
+    )
+    assert again.status_code == 200
+    second = client.post(
+        "/api/licenses/activate",
+        json={"license_key": license_key,
+              "device_id": "activate-dev-2"},
+    )
+    assert second.status_code == 403
+    assert "Device limit" in second.json()["detail"]
+
+    # Activated device is bound to the assigned Business Admin and can login.
+    login = client.post(
+        "/api/auth/login",
+        json={"username": "admin2", "password": "admin123",
+              "device_id": "activate-dev-1",
+              "app_type": "business"},
+    )
+    assert login.status_code == 200, login.text
+
+    # Revoked license cannot be activated.
+    revoked_license = client.post(
+        "/api/licenses",
+        headers=auth(state["super_token"]),
+        json={"expiry_date": "2099-12-31", "max_devices": 2},
+    ).json()
+    revoke = client.post(
+        "/api/licenses/%d/status" % revoked_license["id"],
+        headers=auth(state["super_token"]),
+        json={"status": "REVOKED"},
+    )
+    assert revoke.status_code == 200
+    denied = client.post(
+        "/api/licenses/activate",
+        json={"license_key": revoked_license["license_key"],
+              "device_id": "activate-dev-3"},
+    )
+    assert denied.status_code == 403
+    assert "revoked" in denied.json()["detail"].lower()
+
+
+# =====================================================
+# 17. EXISTING DATABASE MIGRATION (app_type column)
+# =====================================================
+
+def test_17_existing_sessions_table_gets_app_type_column():
+    import sqlite3
+    from app.database import init_db
+
+    legacy_path = tempfile.mktemp(suffix=".db")
+    legacy = sqlite3.connect(legacy_path)
+    legacy.execute(
+        "CREATE TABLE sessions ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "token_hash TEXT UNIQUE NOT NULL, "
+        "principal_type TEXT NOT NULL, "
+        "principal_id INTEGER NOT NULL, "
+        "business_id INTEGER, device_id TEXT, "
+        "created_at INTEGER, expires_at INTEGER, "
+        "revoked INTEGER DEFAULT 0)"
+    )
+    legacy.commit()
+    legacy.close()
+
+    init_db(legacy_path)
+
+    migrated = sqlite3.connect(legacy_path)
+    try:
+        columns = {
+            row[1] for row in migrated.execute("PRAGMA table_info(sessions)")
+        }
+    finally:
+        migrated.close()
+    assert "app_type" in columns

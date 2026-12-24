@@ -37,6 +37,11 @@ public class EmployeeLoginActivity extends Activity {
         database = new ProductDatabaseHelper(this);
         auth = new AuthManager(this);
 
+        // Employees must sign in fresh every launch as well.
+        auth.clearEmployeeSessions(
+            database.getWritableDatabase()
+        );
+
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.rgb(242, 245, 250));
 
@@ -128,7 +133,8 @@ public class EmployeeLoginActivity extends Activity {
             AuthManager.LoginResult result = auth.login(
                 db(),
                 username.getText().toString(),
-                password.getText().toString()
+                password.getText().toString(),
+                "employee"
             );
 
             toast(result.message);

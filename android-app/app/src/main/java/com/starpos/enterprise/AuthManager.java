@@ -83,10 +83,17 @@ public class AuthManager {
     // LOGIN
     // =====================================================
 
+    /**
+     * Role-scoped login: each app only authenticates its own account type.
+     * superadmin app -> super_admin table (SUPER_ADMIN)
+     * business app   -> admins table     (ADMIN / Business Admin)
+     * employee app   -> users table      (EMPLOYEE)
+     */
     public LoginResult login(
         SQLiteDatabase db,
         String username,
-        String password
+        String password,
+        String appType
     ) {
         LoginResult result = new LoginResult();
 
@@ -96,31 +103,82 @@ public class AuthManager {
             return result;
         }
 
+        final String table;
+        final String principalType;
+        final String appLabel;
+
+        if ("superadmin".equals(appType)) {
+            table = "super_admin";
+            principalType = SessionManager.PRINCIPAL_SUPER_ADMIN;
+            appLabel = "STAR POS SUPER ADMIN";
+        } else if ("business".equals(appType)) {
+            table = "admins";
+            principalType = SessionManager.PRINCIPAL_ADMIN;
+            appLabel = "STAR POS BUSINESS";
+        } else if ("employee".equals(appType)) {
+            table = "users";
+            principalType = SessionManager.PRINCIPAL_EMPLOYEE;
+            appLabel = "STAR POS EMPLOYEE";
+        } else {
+            result.message = "This app type is not supported";
+            return result;
+        }
+
         username = username.trim();
 
-        // Super Admin first: there is only one.
-        if (tryLogin(db, "super_admin",
-                SessionManager.PRINCIPAL_SUPER_ADMIN,
-                username, password, result)) {
+        // Only the table belonging to this app is checked. Other account
+        // types can never create a session in this app.
+        if (tryLogin(db, table, principalType, username, password, result)) {
             return result;
         }
 
-        if (tryLogin(db, "admins",
-                SessionManager.PRINCIPAL_ADMIN,
-                username, password, result)) {
+        String otherRole = findOtherRole(db, username, table);
+        if (otherRole != null) {
+            String otherApp = "STAR POS SUPER ADMIN";
+            if ("Business Admin".equals(otherRole)) {
+                otherApp = "STAR POS BUSINESS";
+            } else if ("Employee".equals(otherRole)) {
+                otherApp = "STAR POS EMPLOYEE";
+            }
+            result.message = "This is a " + otherRole
+                + " account and cannot sign in to the " + appLabel
+                + " app. Use the " + otherApp + " app instead.";
             return result;
         }
 
-        if (tryLogin(db, "users",
-                SessionManager.PRINCIPAL_EMPLOYEE,
-                username, password, result)) {
-            return result;
-        }
-
-        if (result.message == null) {
-            result.message = "Invalid username or password";
-        }
+        result.message = "Invalid username or password";
         return result;
+    }
+
+    private String findOtherRole(
+        SQLiteDatabase db,
+        String username,
+        String allowedTable
+    ) {
+        String[][] accounts = {
+            {"super_admin", "Super Admin"},
+            {"admins", "Business Admin"},
+            {"users", "Employee"}
+        };
+
+        for (String[] account : accounts) {
+            if (account[0].equals(allowedTable)) {
+                continue;
+            }
+            Cursor c = db.rawQuery(
+                "SELECT 1 FROM " + account[0] +
+                " WHERE username = ? LIMIT 1",
+                new String[]{username}
+            );
+            try {
+                if (c.moveToFirst()) {
+                    return account[1];
+                }
+            } finally {
+                c.close();
+            }
+        }
+        return null;
     }
 
     private boolean tryLogin(
@@ -331,6 +389,28 @@ public class AuthManager {
             );
         }
         prefs().edit().remove(KEY_TOKEN).apply();
+    }
+
+    /**
+     * Revokes every local session of a role and removes the saved token.
+     * Used when the Business app launches (fresh Admin login every launch)
+     * and when the Employee login screen is shown. License activation is
+     * stored separately and is intentionally not touched here.
+     */
+    public void clearSessionsForRole(SQLiteDatabase db, String principalType) {
+        db.execSQL(
+            "UPDATE sessions SET revoked = 1 WHERE principal_type = ?",
+            new Object[]{principalType}
+        );
+        prefs().edit().remove(KEY_TOKEN).apply();
+    }
+
+    public void clearBusinessAdminSessions(SQLiteDatabase db) {
+        clearSessionsForRole(db, SessionManager.PRINCIPAL_ADMIN);
+    }
+
+    public void clearEmployeeSessions(SQLiteDatabase db) {
+        clearSessionsForRole(db, SessionManager.PRINCIPAL_EMPLOYEE);
     }
 
     // =====================================================

@@ -17,25 +17,48 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Entry point for the platform administration layer.
- * First run: creates the single Super Admin (owner).
- * Afterwards: logs in Super Admin, Admin or Employee based on app flavor.
+ * Separate login entry point for the two administration apps.
  *
- * App flavor restrictions:
- * - superadmin app: only Super Admin can login
- * - business app: only Admin can login
- * - employee app: uses EmployeeLoginActivity instead
+ * - STAR POS SUPER ADMIN (flavor superadmin):
+ *   title "STAR POS SUPER ADMIN", dark navy admin theme, only SUPER_ADMIN.
+ * - STAR POS BUSINESS (flavor business):
+ *   title "STAR POS BUSINESS", retail/POS theme, only Business Admin.
+ *   Any previous Admin session is revoked on launch, so the Business Admin
+ *   must sign in on every app launch. License activation is kept separately
+ *   in app-private SharedPreferences and is never cleared here.
+ * - Employee app uses EmployeeLoginActivity instead.
  */
 public class PlatformLoginActivity extends Activity {
 
-    private static final int COLOR_TITLE = Color.rgb(20, 50, 90);
-    private static final int COLOR_MUTED = Color.rgb(107, 114, 128);
-    private static final int COLOR_NAV = Color.rgb(20, 65, 110);
+    private static final int SUPER_BG = Color.rgb(11, 31, 58);
+    private static final int SUPER_CARD = Color.rgb(18, 43, 74);
+    private static final int SUPER_TITLE = Color.WHITE;
+    private static final int SUPER_SUBTITLE = Color.rgb(147, 197, 253);
+    private static final int SUPER_BUTTON = Color.rgb(37, 99, 235);
+    private static final int SUPER_INPUT_TEXT = Color.WHITE;
+    private static final int SUPER_HINT = Color.rgb(148, 163, 184);
+    private static final int SUPER_MUTED = Color.rgb(148, 163, 184);
+
+    private static final int BUSINESS_BG = Color.rgb(255, 247, 237);
+    private static final int BUSINESS_TITLE = Color.rgb(124, 45, 18);
+    private static final int BUSINESS_SUBTITLE = Color.rgb(194, 65, 12);
+    private static final int BUSINESS_BUTTON = Color.rgb(234, 88, 12);
+    private static final int BUSINESS_INPUT_TEXT = Color.rgb(17, 24, 39);
+    private static final int BUSINESS_HINT = Color.rgb(156, 163, 175);
+    private static final int BUSINESS_MUTED = Color.rgb(120, 113, 108);
 
     private ProductDatabaseHelper database;
     private AuthManager auth;
     private LinearLayout container;
     private String appType;
+    private boolean isSuperAdminApp;
+    private int bgColor;
+    private int titleColor;
+    private int subtitleColor;
+    private int buttonColor;
+    private int inputTextColor;
+    private int hintColor;
+    private int mutedColor;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -44,13 +67,41 @@ public class PlatformLoginActivity extends Activity {
         database = new ProductDatabaseHelper(this);
         auth = new AuthManager(this);
         appType = getString(R.string.app_type);
+        isSuperAdminApp = "superadmin".equals(appType);
+
+        if (isSuperAdminApp) {
+            bgColor = SUPER_BG;
+            titleColor = SUPER_TITLE;
+            subtitleColor = SUPER_SUBTITLE;
+            buttonColor = SUPER_BUTTON;
+            inputTextColor = SUPER_INPUT_TEXT;
+            hintColor = SUPER_HINT;
+            mutedColor = SUPER_MUTED;
+        } else {
+            bgColor = BUSINESS_BG;
+            titleColor = BUSINESS_TITLE;
+            subtitleColor = BUSINESS_SUBTITLE;
+            buttonColor = BUSINESS_BUTTON;
+            inputTextColor = BUSINESS_INPUT_TEXT;
+            hintColor = BUSINESS_HINT;
+            mutedColor = BUSINESS_MUTED;
+        }
+
+        // Business app: never restore an Admin login between launches.
+        // Only the Admin session is revoked; license activation is stored
+        // in a different SharedPreferences file and remains saved.
+        if ("business".equals(appType)) {
+            auth.clearBusinessAdminSessions(db());
+        }
 
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(Color.rgb(242, 245, 250));
+        scroll.setBackgroundColor(bgColor);
+        scroll.setFillViewport(true);
 
         container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(dp(20), dp(30), dp(20), dp(30));
+        container.setPadding(dp(22), dp(34), dp(22), dp(30));
+        container.setGravity(Gravity.CENTER_HORIZONTAL);
         scroll.addView(container);
         setContentView(scroll);
 
@@ -65,57 +116,23 @@ public class PlatformLoginActivity extends Activity {
         return (int) (value * getResources().getDisplayMetrics().density);
     }
 
-    private void render() {
-        container.removeAllViews();
-
-        TextView title = new TextView(this);
-        title.setText("STAR POS");
-        title.setTextSize(30);
-        title.setTypeface(null, Typeface.BOLD);
-        title.setTextColor(COLOR_TITLE);
-        title.setGravity(Gravity.CENTER);
-        container.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Platform Administration");
-        subtitle.setTextSize(14);
-        subtitle.setTextColor(COLOR_MUTED);
-        subtitle.setGravity(Gravity.CENTER);
-        subtitle.setPadding(0, 0, 0, dp(20));
-        container.addView(subtitle);
-
-        SessionManager.Session session = auth.getCurrentSession(db());
-
-        if (session != null) {
-            renderContinue(session);
-        } else if (!auth.isSuperAdminConfigured(db())) {
-            renderSetup();
-        } else {
-            renderLogin();
-        }
-
-        TextView device = new TextView(this);
-        device.setText("Device ID: " + DeviceIdentity.deviceId(this));
-        device.setTextSize(10);
-        device.setTextColor(COLOR_MUTED);
-        device.setGravity(Gravity.CENTER);
-        device.setPadding(0, dp(24), 0, 0);
-        container.addView(device);
-    }
-
     private EditText input(String hint, int type) {
         EditText e = new EditText(this);
         e.setHint(hint);
+        e.setHintTextColor(hintColor);
+        e.setTextColor(inputTextColor);
         e.setSingleLine(true);
         e.setInputType(type);
-        e.setBackgroundColor(Color.WHITE);
-        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        e.setBackgroundColor(
+            isSuperAdminApp ? SUPER_CARD : Color.WHITE
+        );
+        e.setPadding(dp(14), dp(12), dp(14), dp(12));
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        lp.setMargins(0, dp(4), 0, dp(8));
+        lp.setMargins(0, dp(5), 0, dp(9));
         container.addView(e, lp);
         return e;
     }
@@ -126,14 +143,14 @@ public class PlatformLoginActivity extends Activity {
         b.setAllCaps(false);
         b.setTypeface(null, Typeface.BOLD);
         b.setTextColor(Color.WHITE);
-        b.setBackgroundColor(COLOR_NAV);
+        b.setBackgroundColor(buttonColor);
         b.setOnClickListener(listener);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        lp.setMargins(0, dp(6), 0, dp(6));
+        lp.setMargins(0, dp(8), 0, dp(8));
         container.addView(b, lp);
         return b;
     }
@@ -143,43 +160,73 @@ public class PlatformLoginActivity extends Activity {
     }
 
     // =====================================================
-    // CONTINUE EXISTING SESSION
+    // RENDER
     // =====================================================
 
-    private void renderContinue(final SessionManager.Session session) {
-        String label = session.principalType.replace("_", " ") +
-            " #" + session.principalId;
+    private void render() {
+        container.removeAllViews();
 
-        TextView info = new TextView(this);
-        info.setText("Signed in as " + label);
-        info.setTextSize(16);
-        info.setTextColor(COLOR_TITLE);
-        info.setGravity(Gravity.CENTER);
-        info.setPadding(0, dp(10), 0, dp(10));
-        container.addView(info);
+        TextView badge = new TextView(this);
+        badge.setText(isSuperAdminApp ? "PLATFORM OWNER" : "RETAIL & POS");
+        badge.setTextSize(11);
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setTextColor(subtitleColor);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(0, 0, 0, dp(6));
+        container.addView(badge);
 
-        action("OPEN PANEL", v -> openPanel(session));
+        TextView title = new TextView(this);
+        title.setText(
+            isSuperAdminApp ? "STAR POS SUPER ADMIN" : "STAR POS BUSINESS"
+        );
+        title.setTextSize(isSuperAdminApp ? 28 : 30);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setTextColor(titleColor);
+        title.setGravity(Gravity.CENTER);
+        container.addView(title);
 
-        action("LOGOUT", v -> {
-            auth.logout(db());
-            render();
-        });
+        TextView subtitle = new TextView(this);
+        subtitle.setText(
+            isSuperAdminApp
+                ? "Platform Owner Administration"
+                : "Business Administration"
+        );
+        subtitle.setTextSize(15);
+        subtitle.setTextColor(subtitleColor);
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setPadding(0, dp(4), 0, dp(24));
+        container.addView(subtitle);
+
+        if (isSuperAdminApp && !auth.isSuperAdminConfigured(db())) {
+            renderSetup();
+        } else {
+            renderLogin();
+        }
+
+        TextView device = new TextView(this);
+        device.setText("Device ID: " + DeviceIdentity.deviceId(this));
+        device.setTextSize(10);
+        device.setTextColor(mutedColor);
+        device.setGravity(Gravity.CENTER);
+        device.setPadding(0, dp(24), 0, 0);
+        container.addView(device);
     }
 
     // =====================================================
-    // FIRST-RUN SUPER ADMIN SETUP
+    // FIRST-RUN SUPER ADMIN SETUP (Super Admin app only)
     // =====================================================
 
     private void renderSetup() {
         TextView info = new TextView(this);
         info.setText(
-            "First run setup\n\nCreate the Super Admin (owner) account. " +
-            "Exactly one Super Admin is allowed and it cannot be created " +
-            "by any Admin or employee."
+            "First run setup\n\nCreate the single Super Admin (owner) " +
+            "account. It cannot be created from the Business or Employee " +
+            "apps."
         );
-        info.setTextSize(14);
-        info.setTextColor(COLOR_MUTED);
-        info.setPadding(0, dp(6), 0, dp(12));
+        info.setTextSize(13);
+        info.setTextColor(subtitleColor);
+        info.setGravity(Gravity.CENTER);
+        info.setPadding(0, dp(6), 0, dp(14));
         container.addView(info);
 
         final EditText username = input(
@@ -217,10 +264,22 @@ public class PlatformLoginActivity extends Activity {
     }
 
     // =====================================================
-    // LOGIN
+    // LOGIN (existing sessions are never auto-continued)
     // =====================================================
 
     private void renderLogin() {
+        TextView hint = new TextView(this);
+        hint.setText(
+            isSuperAdminApp
+                ? "Super Admin access only"
+                : "Business Admin access only \u2022 Fresh login required"
+        );
+        hint.setTextSize(12);
+        hint.setTextColor(subtitleColor);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, 0, 0, dp(14));
+        container.addView(hint);
+
         final EditText username = input(
             "Username",
             InputType.TYPE_CLASS_TEXT
@@ -234,42 +293,25 @@ public class PlatformLoginActivity extends Activity {
             String u = username.getText().toString();
             String p = password.getText().toString();
 
-            // Enforce app-type login restrictions
-            if ("superadmin".equals(appType)) {
-                // Super Admin app: only Super Admin can login
-                if (!auth.isSuperAdminConfigured(db())) {
-                    auth.setupSuperAdmin(db(), u, p);
-                    toast("Super Admin created. Please login.");
-                    render();
-                    return;
-                }
-            } else if ("business".equals(appType)) {
-                // Business app: only Admin can login
-                // Login attempt will be validated by AuthManager
-            }
-
             AuthManager.LoginResult result = auth.login(
-                db(), u, p
+                db(), u, p, appType
             );
 
-            toast(result.message);
-
             if (!result.success) {
+                toast(result.message);
                 return;
             }
 
             SessionManager.Session session =
                 auth.getCurrentSession(db());
 
-            if (session != null) {
-                // Additional flavor-based access check
-                if (!isSessionAllowedForApp(session)) {
-                    toast("This account type is not allowed in this app");
-                    auth.logout(db());
-                    return;
-                }
-                openPanel(session);
+            if (session == null || !isSessionAllowedForApp(session)) {
+                toast("This account type is not allowed in this app");
+                auth.logout(db());
+                return;
             }
+
+            openPanel(session);
         });
     }
 

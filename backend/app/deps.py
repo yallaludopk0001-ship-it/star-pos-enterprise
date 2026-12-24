@@ -17,15 +17,42 @@ def get_db():
         connection.close()
 
 
+# Every app type is bound to exactly one principal role on the server.
+APP_TYPE_ROLES = {
+    "superadmin": "SUPER_ADMIN",
+    "business": "BUSINESS_ADMIN",
+    "employee": "EMPLOYEE",
+}
+
+# Earlier server versions stored a Business Admin session as "ADMIN".
+LEGACY_ROLE_ALIASES = {"ADMIN": "BUSINESS_ADMIN"}
+
+
+def normalize_role(role):
+    return LEGACY_ROLE_ALIASES.get(role, role)
+
+
 def _principal_dict(connection, row):
+    principal_type = normalize_role(row["principal_type"])
+    session_app_type = (
+        row["app_type"] if "app_type" in row.keys() else None
+    )
+
+    # A session token is only valid for the app that requested it.
+    if session_app_type:
+        expected_role = APP_TYPE_ROLES.get(session_app_type)
+        if expected_role != principal_type:
+            return None
+
     principal = {
-        "type": row["principal_type"],
+        "type": principal_type,
         "id": row["principal_id"],
         "business_id": row["business_id"] or 0,
         "username": "",
         "permissions": set(),
         "license_id": 0,
         "session_id": row["id"],
+        "app_type": session_app_type or "",
     }
 
     if principal["type"] == "SUPER_ADMIN":
@@ -39,7 +66,7 @@ def _principal_dict(connection, row):
         principal["permissions"] = set(permission_codes(connection))
         return principal
 
-    if principal["type"] == "ADMIN":
+    if principal["type"] == "BUSINESS_ADMIN":
         account = connection.execute(
             "SELECT id, username, status, business_id, permissions, "
             "license_id, expiry_date FROM admins WHERE id = ?",
@@ -119,7 +146,7 @@ def current_principal(
     if principal is None:
         raise HTTPException(
             status_code=401,
-            detail="Account inactive or license not valid",
+            detail="Session is not valid for this app or account/license inactive",
         )
 
     return principal
@@ -132,8 +159,10 @@ def require_super_admin(principal=Depends(current_principal)):
 
 
 def require_admin(principal=Depends(current_principal)):
-    if principal["type"] != "ADMIN":
-        raise HTTPException(status_code=403, detail="Admin only")
+    if principal["type"] != "BUSINESS_ADMIN":
+        raise HTTPException(
+            status_code=403, detail="Business Admin only"
+        )
     return principal
 
 

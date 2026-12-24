@@ -102,9 +102,10 @@ sudo certbot --nginx -d pos.example.com
 ### App 2: Business (`com.starpos.enterprise`)
 
 1. Open the app → **License Activation** screen.
-2. Enter License Key (from Super Admin).
+2. Enter the central Server URL (`https://...`) and License Key (from Super Admin).
 3. License verified through central server; device registered.
-4. Admin Login screen appears (every launch requires fresh login).
+4. Business Admin Login screen appears (every launch requires fresh login;
+   the saved license activation is kept).
 5. Admin can access only their own business:
    - Business Dashboard, Branch Management, Warehouse Management
    - Employee Management, Role Management, Permission Management

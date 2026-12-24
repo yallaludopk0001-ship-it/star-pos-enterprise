@@ -133,142 +133,208 @@ def setup(payload: SetupRequest, connection=Depends(get_db)):
     return {"message": "Super Admin created"}
 
 
+APP_ROLES = {
+    "superadmin": {
+        "table": "super_admin",
+        "principal_type": "SUPER_ADMIN",
+        "role_label": "Super Admin",
+        "app_label": "STAR POS SUPER ADMIN",
+        "app_type": "superadmin",
+    },
+    "business": {
+        "table": "admins",
+        "principal_type": "BUSINESS_ADMIN",
+        "role_label": "Business Admin",
+        "app_label": "STAR POS BUSINESS",
+        "app_type": "business",
+    },
+    "employee": {
+        "table": "users",
+        "principal_type": "EMPLOYEE",
+        "role_label": "Employee",
+        "app_label": "STAR POS EMPLOYEE",
+        "app_type": "employee",
+    },
+}
+
+_TABLE_APP_TYPES = ("superadmin", "business", "employee")
+
+
+def _account_in_other_apps(connection, username, current_table):
+    """Finds an existing username in another account table for a clear error."""
+    for app_type in _TABLE_APP_TYPES:
+        spec = APP_ROLES[app_type]
+        if spec["table"] == current_table:
+            continue
+        row = connection.execute(
+            "SELECT * FROM " + spec["table"] + " WHERE username = ? LIMIT 1",
+            (username,),
+        ).fetchone()
+        if row:
+            return spec, row
+    return None, None
+
+
 @router.post("/auth/login")
 def login(payload: LoginRequest, connection=Depends(get_db)):
     username = payload.username.strip()
     device_id = payload.device_id
     app_type = (payload.app_type or "").strip().lower()
 
-    # App-type based login restrictions
-    allowed_tables = []
-    if app_type == "superadmin":
-        allowed_tables = [("super_admin", "SUPER_ADMIN")]
-    elif app_type == "business":
-        allowed_tables = [("admins", "ADMIN")]
-    elif app_type == "employee":
-        allowed_tables = [("users", "EMPLOYEE")]
-    else:
-        # No app_type specified: allow all (backward compatibility)
-        allowed_tables = [
-            ("super_admin", "SUPER_ADMIN"),
-            ("admins", "ADMIN"),
-            ("users", "EMPLOYEE"),
-        ]
+    # The app_type is mandatory: each app may only authenticate its own role.
+    role = APP_ROLES.get(app_type)
+    if role is None:
+        raise HTTPException(
+            status_code=400,
+            detail="app_type is required and must be one of: "
+                   "superadmin, business, employee",
+        )
 
-    for table, principal_type in allowed_tables:
-        account = connection.execute(
-            "SELECT * FROM " + table + " WHERE username = ? LIMIT 1",
-            (username,),
-        ).fetchone()
+    table = role["table"]
+    principal_type = role["principal_type"]
 
-        if not account:
-            continue
+    account = connection.execute(
+        "SELECT * FROM " + table + " WHERE username = ? LIMIT 1",
+        (username,),
+    ).fetchone()
 
-        if is_locked(account["locked_until"]):
-            raise HTTPException(
-                status_code=423,
-                detail="Account locked. Try again in "
-                + str(lock_minutes_left(account["locked_until"]))
-                + " minute(s).",
-            )
-
-        if table != "super_admin" and account["status"] != "ACTIVE":
-            raise HTTPException(
-                status_code=403,
-                detail="Account is " + account["status"].lower(),
-            )
-
-        if table == "admins":
-            error = _license_error(connection, account)
-            if error:
-                raise HTTPException(status_code=403, detail=error)
-
-        if not verify_password(
-            payload.password, account["salt"], account["password_hash"]
-        ):
-            attempts, locked_until = next_lock_state(
-                account["failed_attempts"]
-            )
-            connection.execute(
-                "UPDATE " + table + " SET failed_attempts = ?, "
-                "locked_until = ? WHERE id = ?",
-                (attempts, locked_until, account["id"]),
+    if not account:
+        other_role, other_account = _account_in_other_apps(
+            connection, username, table
+        )
+        if other_role is not None:
+            other_business = (
+                other_account["business_id"]
+                if "business_id" in other_account.keys()
+                and other_account["business_id"]
+                else 0
             )
             connection.execute(
                 "INSERT INTO login_attempts (username, principal_type, "
                 "success, device_id, created_at) VALUES (?, ?, 0, ?, ?)",
-                (username, principal_type, device_id, now()),
+                (username, other_role["principal_type"], device_id, now()),
             )
             log_activity(
-                connection, principal_type, account["id"],
-                account["business_id"] if "business_id" in account.keys() else 0,
-                "LOGIN_FAILED", "auth", account["id"],
-                "username=" + username,
+                connection, other_role["principal_type"],
+                other_account["id"], other_business,
+                "LOGIN_REJECTED_WRONG_APP", "auth", other_account["id"],
+                "username=" + username + " app_type=" + app_type,
             )
             connection.commit()
             raise HTTPException(
-                status_code=401, detail="Invalid username or password"
+                status_code=403,
+                detail="This account is a " + other_role["role_label"]
+                + " account and cannot sign in to the "
+                + role["app_label"] + " app. Use the "
+                + other_role["app_label"] + " app instead.",
             )
+        raise HTTPException(status_code=401, detail="Invalid username or password")
 
-        if table == "admins":
-            error = _register_device(connection, account, device_id)
-            if error:
-                raise HTTPException(status_code=403, detail=error)
+    if is_locked(account["locked_until"]):
+        raise HTTPException(
+            status_code=423,
+            detail="Account locked. Try again in "
+            + str(lock_minutes_left(account["locked_until"]))
+            + " minute(s).",
+        )
 
+    if table != "super_admin" and account["status"] != "ACTIVE":
+        raise HTTPException(
+            status_code=403,
+            detail="Account is " + account["status"].lower(),
+        )
+
+    if table == "admins":
+        error = _license_error(connection, account)
+        if error:
+            raise HTTPException(status_code=403, detail=error)
+
+    if not verify_password(
+        payload.password, account["salt"], account["password_hash"]
+    ):
+        attempts, locked_until = next_lock_state(
+            account["failed_attempts"]
+        )
         connection.execute(
-            "UPDATE " + table + " SET failed_attempts = 0, "
-            "locked_until = 0"
-            + ("" if table == "super_admin" else ", last_login_at = ?")
-            + " WHERE id = ?",
-            ((account["id"],) if table == "super_admin"
-             else (now(), account["id"])),
+            "UPDATE " + table + " SET failed_attempts = ?, "
+            "locked_until = ? WHERE id = ?",
+            (attempts, locked_until, account["id"]),
         )
-
-        token = new_token()
-        created = int(time.time())
-        business_id = (
-            account["business_id"]
-            if "business_id" in account.keys() and account["business_id"]
-            else 0
-        )
-
-        cursor = connection.execute(
-            "INSERT INTO sessions (token_hash, principal_type, principal_id, "
-            "business_id, device_id, created_at, expires_at, revoked) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-            (
-                hash_token(token),
-                principal_type,
-                account["id"],
-                business_id,
-                device_id,
-                created,
-                created + SESSION_HOURS * 3600,
-            ),
-        )
-
         connection.execute(
-            "INSERT INTO login_attempts (username, principal_type, success, "
-            "device_id, created_at) VALUES (?, ?, 1, ?, ?)",
+            "INSERT INTO login_attempts (username, principal_type, "
+            "success, device_id, created_at) VALUES (?, ?, 0, ?, ?)",
             (username, principal_type, device_id, now()),
         )
         log_activity(
-            connection, principal_type, account["id"], business_id,
-            "LOGIN_SUCCESS", "auth", account["id"], "username=" + username,
+            connection, principal_type, account["id"],
+            account["business_id"] if "business_id" in account.keys() else 0,
+            "LOGIN_FAILED", "auth", account["id"],
+            "username=" + username + " app_type=" + app_type,
         )
         connection.commit()
+        raise HTTPException(
+            status_code=401, detail="Invalid username or password"
+        )
 
-        return {
-            "token": token,
-            "session_id": cursor.lastrowid,
-            "principal_type": principal_type,
-            "principal_id": account["id"],
-            "business_id": business_id,
-            "username": username,
-            "app_type": app_type,
-        }
+    if table == "admins":
+        error = _register_device(connection, account, device_id)
+        if error:
+            raise HTTPException(status_code=403, detail=error)
 
-    raise HTTPException(status_code=401, detail="Invalid username or password")
+    connection.execute(
+        "UPDATE " + table + " SET failed_attempts = 0, "
+        "locked_until = 0"
+        + ("" if table == "super_admin" else ", last_login_at = ?")
+        + " WHERE id = ?",
+        ((account["id"],) if table == "super_admin"
+         else (now(), account["id"])),
+    )
+
+    token = new_token()
+    created = int(time.time())
+    business_id = (
+        account["business_id"]
+        if "business_id" in account.keys() and account["business_id"]
+        else 0
+    )
+
+    cursor = connection.execute(
+        "INSERT INTO sessions (token_hash, principal_type, principal_id, "
+        "business_id, device_id, app_type, created_at, expires_at, revoked) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        (
+            hash_token(token),
+            principal_type,
+            account["id"],
+            business_id,
+            device_id,
+            app_type,
+            created,
+            created + SESSION_HOURS * 3600,
+        ),
+    )
+
+    connection.execute(
+        "INSERT INTO login_attempts (username, principal_type, success, "
+        "device_id, created_at) VALUES (?, ?, 1, ?, ?)",
+        (username, principal_type, device_id, now()),
+    )
+    log_activity(
+        connection, principal_type, account["id"], business_id,
+        "LOGIN_SUCCESS", "auth", account["id"],
+        "username=" + username + " app_type=" + app_type,
+    )
+    connection.commit()
+
+    return {
+        "token": token,
+        "session_id": cursor.lastrowid,
+        "principal_type": principal_type,
+        "principal_id": account["id"],
+        "business_id": business_id,
+        "username": username,
+        "app_type": app_type,
+    }
 
 
 @router.post("/auth/logout")
@@ -292,5 +358,6 @@ def me(principal=Depends(current_principal)):
         "principal_id": principal["id"],
         "username": principal["username"],
         "business_id": principal["business_id"],
+        "app_type": principal.get("app_type", ""),
         "permissions": sorted(principal["permissions"]),
     }
