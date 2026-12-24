@@ -8,7 +8,7 @@
         android:allowBackup="true"
         android:label="Star POS Business"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
 
         <!-- Business Entry Point: License Activation First -->
         <activity

@@ -9,7 +9,7 @@
         android:allowBackup="true"
         android:label="Star POS Super Admin"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
 
         <!-- Super Admin Entry Point -->
         <activity

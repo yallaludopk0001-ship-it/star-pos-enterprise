@@ -8,7 +8,7 @@
         android:allowBackup="true"
         android:label="Star POS Employee"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
 
         <!-- Employee Entry Point -->
         <activity
