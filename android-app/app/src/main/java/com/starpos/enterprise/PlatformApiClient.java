@@ -218,7 +218,11 @@ public class PlatformApiClient {
             return result;
 
         } catch (Exception e) {
+            // Log the exception class and message for debugging
             Log.d("PlatformApiClient", "Request exception: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            // Connection may not be initialized if exception occurred early
+            String connInfo = connection != null ? " connected" : " not initialized";
+            Log.d("PlatformApiClient", "Request conn state: " + connInfo);
             return failure("Network error: " + e.getMessage());
         } finally {
             if (connection != null) {
@@ -247,6 +251,13 @@ public class PlatformApiClient {
             || url.startsWith("http://127.0.0.1")
             || url.startsWith("http://10.0.2.2")) {
             return url;
+        }
+
+        // Allow "host:port" format without http:// prefix (development only)
+        if (url.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+:\\d+$")
+            || url.matches("^localhost:\\d+$")
+            || url.matches("^127\\.0\\.0\\.1:\\d+$")) {
+            return "http://" + url;
         }
 
         return null;
