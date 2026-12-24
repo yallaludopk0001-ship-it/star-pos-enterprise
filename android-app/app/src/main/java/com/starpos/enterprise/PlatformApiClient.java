@@ -12,6 +12,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import android.util.Log;
 
 /**
  * HTTPS-only client for the STAR POS central server.
@@ -217,6 +218,7 @@ public class PlatformApiClient {
             return result;
 
         } catch (Exception e) {
+            Log.d("PlatformApiClient", "Request exception: " + e.getClass().getSimpleName() + ": " + e.getMessage());
             return failure("Network error: " + e.getMessage());
         } finally {
             if (connection != null) {
