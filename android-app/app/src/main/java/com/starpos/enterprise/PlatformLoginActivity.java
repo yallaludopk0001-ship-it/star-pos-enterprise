@@ -389,7 +389,7 @@ public class PlatformLoginActivity extends Activity {
                 return;
             }
 
-            String token = SyncManager.getToken(db());
+            String token = SyncManager.getToken(this);
             new Thread(() -> {
                 try {
                     PlatformApiClient.Result result =

@@ -468,7 +468,7 @@ public class AuthManager {
             );
 
             // Clear the saved token so the user must re-authenticate
-            saveToken(db, null);
+            saveToken(null);
 
             return null; // Success
 
