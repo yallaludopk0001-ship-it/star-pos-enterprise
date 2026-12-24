@@ -34,10 +34,6 @@
             android:exported="false" />
 
         <!-- Shared Platform Activities -->
-        <activity
-            android:name=".PlatformRepositoryActivity"
-            android:exported="false" />
-
         <activity android:name=".DatabaseBackupActivity" android:exported="false" />
 
     </application>
