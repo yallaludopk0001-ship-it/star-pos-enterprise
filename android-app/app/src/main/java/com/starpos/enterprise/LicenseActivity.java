@@ -17,9 +17,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
-/** Super Admin: license keys and registered devices. */
+/**
+ * Super Admin: license keys and registered devices.
+ *
+ * Licenses are generated and managed on the central server through the
+ * existing /api/licenses and /api/devices endpoints. Local SQLite license
+ * rows are never modified here. Keys generated here exist on the server and
+ * can therefore be activated by the Business app via /api/licenses/activate.
+ */
 public class LicenseActivity extends Activity {
 
     private static final int COLOR_TITLE = Color.rgb(20, 50, 90);
@@ -35,6 +43,11 @@ public class LicenseActivity extends Activity {
     private SessionManager.Session session;
     private LinearLayout licenseContainer;
     private LinearLayout deviceContainer;
+    private TextView statusView;
+
+    private interface ApiCallback {
+        void done(boolean ok, PlatformApiClient.Result result);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -68,7 +81,7 @@ public class LicenseActivity extends Activity {
 
         TextView hint = new TextView(this);
         hint.setText(
-            "Generate license keys, control their status and manage " +
+            "Generate central license keys, control their status and manage " +
             "registered devices. Assign keys to Admins from ADMIN MANAGEMENT."
         );
         hint.setTextSize(12);
@@ -84,6 +97,12 @@ public class LicenseActivity extends Activity {
         generate.setBackgroundColor(COLOR_NAV);
         generate.setOnClickListener(v -> showGenerateDialog());
         root.addView(generate);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(12);
+        statusView.setTextColor(COLOR_MUTED);
+        statusView.setPadding(0, dp(6), 0, dp(6));
+        root.addView(statusView);
 
         root.addView(sectionTitle("LICENSE KEYS"));
         licenseContainer = new LinearLayout(this);
@@ -108,6 +127,40 @@ public class LicenseActivity extends Activity {
 
     private void toast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private String serverUrl() {
+        return SyncManager.getServerUrl(db());
+    }
+
+    private String serverToken() {
+        return SyncManager.getToken(this);
+    }
+
+    private void api(
+        final String method,
+        final String path,
+        final JSONObject body,
+        final ApiCallback callback
+    ) {
+        final String url = serverUrl();
+        final String token = serverToken();
+        if (url == null || url.isEmpty() || token == null || token.isEmpty()) {
+            statusView.setText(
+                "Server session missing. Please login again."
+            );
+            return;
+        }
+        new Thread(() -> {
+            PlatformApiClient.Result result = new PlatformApiClient(this)
+                .api(method, url, path, body, token);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                callback.done(result.success, result);
+            });
+        }).start();
     }
 
     private TextView sectionTitle(String text) {
@@ -141,46 +194,69 @@ public class LicenseActivity extends Activity {
         return t;
     }
 
-    private void reload() {
-        reloadLicenses();
-        reloadDevices();
+    private static String value(JSONObject json, String key, String fallback) {
+        if (json == null || json.isNull(key)) {
+            return fallback;
+        }
+        String text = json.optString(key, fallback);
+        return text == null || text.isEmpty() ? fallback : text;
     }
 
-    private void reloadLicenses() {
+    private void reload() {
+        statusView.setText("Loading from central server...");
         licenseContainer.removeAllViews();
+        deviceContainer.removeAllViews();
 
-        List<LicenseManager.LicenseRow> licenses =
-            LicenseManager.getLicenses(db());
+        api("GET", "/api/licenses", null, (ok, result) -> {
+            if (!ok || result.dataArray == null) {
+                statusView.setText(
+                    "Load licenses failed: " + result.message
+                );
+                return;
+            }
+            renderLicenses(result.dataArray);
+            api("GET", "/api/devices", null, (ok2, result2) -> {
+                if (!ok2 || result2.dataArray == null) {
+                    statusView.setText(
+                        "Load devices failed: " + result2.message
+                    );
+                    return;
+                }
+                renderDevices(result2.dataArray);
+                statusView.setText("Synced with central server");
+            });
+        });
+    }
 
-        if (licenses.isEmpty()) {
+    private void renderLicenses(JSONArray licenses) {
+        licenseContainer.removeAllViews();
+        if (licenses.length() == 0) {
             licenseContainer.addView(card(
                 "No licenses yet. Generate one above.", COLOR_MUTED, null
             ));
             return;
         }
-
-        for (final LicenseManager.LicenseRow license : licenses) {
+        for (int i = 0; i < licenses.length(); i++) {
+            final JSONObject license = licenses.optJSONObject(i);
+            if (license == null) {
+                continue;
+            }
+            String status = value(license, "status", "");
             String text =
-                license.key + "\n" +
-                "Status: " + license.status +
-                "   |   Devices: " + license.maxDevices + "\n" +
-                "Admin: " +
-                (license.adminName == null || license.adminName.isEmpty()
-                    ? "-" : license.adminName) +
-                "   |   Business: " +
-                (license.businessName == null
-                    || license.businessName.isEmpty()
-                        ? "-" : license.businessName) + "\n" +
-                "Expiry: " +
-                (license.expiryDate == null || license.expiryDate.isEmpty()
-                    ? "-" : license.expiryDate) +
+                value(license, "license_key", "") + "\n" +
+                "Status: " + status +
+                "   |   Devices: " + value(license, "max_devices", "1") +
+                "   |   Active: " + value(license, "active_devices", "0") +
+                "\nAdmin: " + value(license, "admin_name", "-") +
+                "   |   Business: " + value(license, "business_name", "-") +
+                "\nExpiry: " + value(license, "expiry_date", "-") +
                 "\nTap to manage";
 
             int color = COLOR_TEXT;
-            if ("ACTIVE".equals(license.status)) color = COLOR_OK;
-            else if ("EXPIRED".equals(license.status)
-                || "REVOKED".equals(license.status)) color = COLOR_DANGER;
-            else if ("SUSPENDED".equals(license.status)) color = COLOR_WARNING;
+            if ("ACTIVE".equals(status)) color = COLOR_OK;
+            else if ("EXPIRED".equals(status)
+                || "REVOKED".equals(status)) color = COLOR_DANGER;
+            else if ("SUSPENDED".equals(status)) color = COLOR_WARNING;
 
             licenseContainer.addView(card(text, color, v ->
                 showLicenseOptions(license)
@@ -188,34 +264,32 @@ public class LicenseActivity extends Activity {
         }
     }
 
-    private void reloadDevices() {
+    private void renderDevices(JSONArray devices) {
         deviceContainer.removeAllViews();
-
-        List<LicenseManager.DeviceRow> devices =
-            LicenseManager.getDevices(db());
-
-        if (devices.isEmpty()) {
+        if (devices.length() == 0) {
             deviceContainer.addView(card(
                 "No registered devices yet.", COLOR_MUTED, null
             ));
             return;
         }
-
-        for (final LicenseManager.DeviceRow device : devices) {
+        for (int i = 0; i < devices.length(); i++) {
+            final JSONObject device = devices.optJSONObject(i);
+            if (device == null) {
+                continue;
+            }
+            String status = value(device, "status", "");
             String text =
-                device.deviceName + "\n" +
-                "Device: " + device.deviceId + "\n" +
-                "Status: " + device.status +
-                "   |   Admin: " +
-                (device.adminName == null || device.adminName.isEmpty()
-                    ? "-" : device.adminName) + "\n" +
-                "App: " + device.appVersion +
-                "   |   Last seen: " + device.lastSeenAt + "\n" +
-                "Tap to manage";
+                value(device, "device_name", "-") + "\n" +
+                "Device: " + value(device, "device_id", "-") + "\n" +
+                "Status: " + status +
+                "   |   Admin: " + value(device, "admin_name", "-") +
+                "\nLicense: " + value(device, "license_key", "-") +
+                "\nApp: " + value(device, "app_version", "-") +
+                "   |   Last seen: " +
+                value(device, "last_seen_at", "-") +
+                "\nTap to manage";
 
-            int color = "ACTIVE".equals(device.status)
-                ? COLOR_OK : COLOR_DANGER;
-
+            int color = "ACTIVE".equals(status) ? COLOR_OK : COLOR_DANGER;
             deviceContainer.addView(card(text, color, v ->
                 showDeviceOptions(device)
             ));
@@ -223,7 +297,7 @@ public class LicenseActivity extends Activity {
     }
 
     // =====================================================
-    // GENERATE
+    // GENERATE (CENTRAL SERVER)
     // =====================================================
 
     private void showGenerateDialog() {
@@ -248,31 +322,43 @@ public class LicenseActivity extends Activity {
         form.addView(notes);
 
         new AlertDialog.Builder(this)
-            .setTitle("GENERATE LICENSE")
+            .setTitle("GENERATE CENTRAL LICENSE")
             .setView(form)
             .setPositiveButton("GENERATE", (dialog, which) -> {
                 int max = 1;
                 String deviceText = devices.getText().toString().trim();
                 if (!deviceText.isEmpty()) {
                     try {
-                        max = Integer.parseInt(deviceText);
+                        max = Math.max(1, Integer.parseInt(deviceText));
                     } catch (NumberFormatException e) {
                         max = 1;
                     }
                 }
-
-                long id = LicenseManager.createLicense(
-                    db(),
-                    expiry.getText().toString().trim(),
-                    max,
-                    notes.getText().toString().trim()
-                );
-
-                if (id > 0) {
-                    toast("License generated");
-                    reload();
-                } else {
-                    toast("License generation failed");
+                try {
+                    JSONObject body = new JSONObject();
+                    String expiryValue = expiry.getText().toString().trim();
+                    if (!expiryValue.isEmpty()) {
+                        body.put("expiry_date", expiryValue);
+                    }
+                    body.put("max_devices", max);
+                    String notesValue = notes.getText().toString().trim();
+                    if (!notesValue.isEmpty()) {
+                        body.put("notes", notesValue);
+                    }
+                    api("POST", "/api/licenses", body, (ok, result) -> {
+                        if (!ok || result.data == null) {
+                            toast("License generation failed: "
+                                + result.message);
+                            return;
+                        }
+                        String key = value(
+                            result.data, "license_key", ""
+                        );
+                        toast("License generated: " + key);
+                        reload();
+                    });
+                } catch (Exception e) {
+                    toast("License generation error: " + e.getMessage());
                 }
             })
             .setNegativeButton("CANCEL", null)
@@ -280,10 +366,13 @@ public class LicenseActivity extends Activity {
     }
 
     // =====================================================
-    // LICENSE OPTIONS
+    // LICENSE OPTIONS (CENTRAL SERVER)
     // =====================================================
 
-    private void showLicenseOptions(final LicenseManager.LicenseRow license) {
+    private void showLicenseOptions(final JSONObject license) {
+        final String key = value(license, "license_key", "");
+        final long licenseId = license.optLong("id", 0);
+        String status = value(license, "status", "");
         String[] options = {
             "Copy key",
             "Activate",
@@ -293,23 +382,23 @@ public class LicenseActivity extends Activity {
         };
 
         new AlertDialog.Builder(this)
-            .setTitle(license.key + " - " + license.status)
+            .setTitle(key + " - " + status)
             .setItems(options, (dialog, which) -> {
                 switch (which) {
                     case 0:
-                        copyKey(license.key);
+                        copyKey(key);
                         break;
                     case 1:
-                        updateLicenseStatus(license, LicenseManager.STATUS_ACTIVE);
+                        updateLicenseStatus(licenseId, "ACTIVE");
                         break;
                     case 2:
-                        updateLicenseStatus(license, LicenseManager.STATUS_SUSPENDED);
+                        updateLicenseStatus(licenseId, "SUSPENDED");
                         break;
                     case 3:
-                        updateLicenseStatus(license, LicenseManager.STATUS_REVOKED);
+                        updateLicenseStatus(licenseId, "REVOKED");
                         break;
                     case 4:
-                        resetLicense(license);
+                        updateLicenseStatus(licenseId, "UNUSED");
                         break;
                     default:
                         break;
@@ -327,47 +416,48 @@ public class LicenseActivity extends Activity {
         }
     }
 
-    private void updateLicenseStatus(
-        LicenseManager.LicenseRow license,
-        String status
-    ) {
-        boolean ok = LicenseManager.setLicenseStatus(
-            db(), license.id, status
-        );
-        toast(ok ? "License " + status : "Update failed");
-        reload();
-    }
-
-    private void resetLicense(LicenseManager.LicenseRow license) {
-        if (license.adminId > 0) {
-            LicenseManager.unassignLicense(db(), license.adminId);
-            toast("License unassigned and reset");
-        } else {
-            LicenseManager.setLicenseStatus(
-                db(), license.id, LicenseManager.STATUS_UNUSED
-            );
-            toast("License reset to unused");
+    private void updateLicenseStatus(long licenseId, String status) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("status", status);
+            api("POST", "/api/licenses/" + licenseId + "/status", body,
+                (ok, result) -> {
+                    toast(ok ? "License " + status
+                        : "Update failed: " + result.message);
+                    reload();
+                });
+        } catch (Exception e) {
+            toast("Update error: " + e.getMessage());
         }
-        reload();
     }
 
     // =====================================================
-    // DEVICE OPTIONS
+    // DEVICE OPTIONS (CENTRAL SERVER)
     // =====================================================
 
-    private void showDeviceOptions(final LicenseManager.DeviceRow device) {
+    private void showDeviceOptions(final JSONObject device) {
+        final long deviceRowId = device.optLong("id", 0);
+        String name = value(device, "device_name", "Device");
+        String status = value(device, "status", "");
         String[] options = {"Activate", "Block", "Revoke"};
 
         new AlertDialog.Builder(this)
-            .setTitle(device.deviceName + " - " + device.status)
+            .setTitle(name + " - " + status)
             .setItems(options, (dialog, which) -> {
-                String status = which == 0
+                String target = which == 0
                     ? "ACTIVE" : (which == 1 ? "BLOCKED" : "REVOKED");
-                boolean ok = LicenseManager.setDeviceStatus(
-                    db(), device.id, status
-                );
-                toast(ok ? "Device " + status : "Update failed");
-                reload();
+                try {
+                    JSONObject body = new JSONObject();
+                    body.put("status", target);
+                    api("PATCH", "/api/devices/" + deviceRowId + "/status",
+                        body, (ok, result) -> {
+                            toast(ok ? "Device " + target
+                                : "Update failed: " + result.message);
+                            reload();
+                        });
+                } catch (Exception e) {
+                    toast("Update error: " + e.getMessage());
+                }
             })
             .show();
     }

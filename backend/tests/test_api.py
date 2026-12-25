@@ -654,6 +654,59 @@ def test_16_license_activation_verifies_and_registers_device():
     assert "revoked" in denied.json()["detail"].lower()
 
 
+def test_16b_license_activation_rejects_unknown_suspended_expired():
+    from app.routers.licenses import generate_key
+
+    # Well-formed key that was never issued by the central server.
+    unknown = client.post(
+        "/api/licenses/activate",
+        json={"license_key": generate_key(),
+              "device_id": "activate-dev-unknown"},
+    )
+    assert unknown.status_code == 404
+    assert unknown.json()["detail"] == "License not found"
+
+    # Missing device id is rejected by schema validation.
+    missing_device = client.post(
+        "/api/licenses/activate",
+        json={"license_key": generate_key()},
+    )
+    assert missing_device.status_code == 422
+
+    # Suspended license cannot be activated.
+    suspended = client.post(
+        "/api/licenses",
+        headers=auth(state["super_token"]),
+        json={"expiry_date": "2099-12-31", "max_devices": 1},
+    ).json()
+    assert client.post(
+        "/api/licenses/%d/status" % suspended["id"],
+        headers=auth(state["super_token"]),
+        json={"status": "SUSPENDED"},
+    ).status_code == 200
+    suspended_result = client.post(
+        "/api/licenses/activate",
+        json={"license_key": suspended["license_key"],
+              "device_id": "activate-dev-suspended"},
+    )
+    assert suspended_result.status_code == 403
+    assert "suspended" in suspended_result.json()["detail"].lower()
+
+    # Expired license cannot be activated.
+    expired = client.post(
+        "/api/licenses",
+        headers=auth(state["super_token"]),
+        json={"expiry_date": "2000-01-01", "max_devices": 1},
+    ).json()
+    expired_result = client.post(
+        "/api/licenses/activate",
+        json={"license_key": expired["license_key"],
+              "device_id": "activate-dev-expired"},
+    )
+    assert expired_result.status_code == 403
+    assert "expired" in expired_result.json()["detail"].lower()
+
+
 # =====================================================
 # 17. EXISTING DATABASE MIGRATION (app_type column)
 # =====================================================

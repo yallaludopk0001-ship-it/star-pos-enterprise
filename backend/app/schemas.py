@@ -87,13 +87,7 @@ class PasswordRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     new_username: Optional[str] = None
     old_password: str
-    new_password: str = Field(..., min_length=6)
-
-
-class ChangeSuperAdminCredentialsRequest(BaseModel):
-    old_password: str
-    new_password: str = Field(..., min_length=6)
-    new_username: str = Field(..., min_length=3)
+    new_password: Optional[str] = Field(None, min_length=6)
 
 
 class PermissionsRequest(BaseModel):
