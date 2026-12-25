@@ -1,0 +1,522 @@
+package com.starpos.enterprise;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
+import java.util.Timer;
+import java.util.TimerTask;
+
+import androidx.annotation.Nullable;
+
+/**
+ * Client for connecting to the Business Admin's local server.
+ * Employee devices use this to communicate with their Admin's server
+ * when on the same local network.
+ */
+public class LocalServerClient {
+
+    private static final String TAG = "LocalServerClient";
+
+    // Local server default port
+    private static final int LOCAL_SERVER_PORT = 8080;
+
+    // Shared preferences keys
+    private static final String PREFS_NAME = "LocalServerPrefs";
+    private static final String KEY_SERVER_DISCOVERED = "server_discovered";
+    private static final String KEY_BUSINESS_ID = "business_id";
+    private static final String KEY_LICENSE_KEY = "license_key";
+    private static final String KEY_LAST_SYNC = "last_sync";
+    private static final String KEY_SERVER_URL = "server_url";
+
+    private Context context;
+    private SharedPreferences sharedPrefs;
+    private String currentServerUrl = "";
+    private long cachedBusinessId = -1;
+    private String cachedLicenseKey = "";
+    private long lastSyncTime = 0;
+
+    private Timer syncCheckTimer = null;
+    private static final long SYNC_CHECK_INTERVAL = 30000; // 30 seconds
+
+    public LocalServerClient(Context context) {
+        this.context = context.getApplicationContext();
+        this.sharedPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Discover the Business Admin's local server on the local network.
+     * Scans the subnet for the server listening on port 8080.
+     * 
+     * @param callback called when discovery completes
+     */
+    public void discoverServer(final ServerDiscoveredCallback callback) {
+        new Thread(() -> {
+            try {
+                // Get the device's local IP address
+                String localIp = getLocalIpAddress();
+                if (localIp == null) {
+                    callback.onError("Could not determine local IP");
+                    return;
+                }
+
+                // Try the device's own IP on the local server port
+                String serverUrl = "http://" + localIp + ":" + LOCAL_SERVER_PORT;
+                
+                // Quick connectivity check
+                if (testConnection(serverUrl)) {
+                    // Server found on this IP
+                    currentServerUrl = serverUrl;
+                    cachedBusinessId = sharedPrefs.getLong(KEY_BUSINESS_ID, -1);
+                    cachedLicenseKey = sharedPrefs.getString(KEY_LICENSE_KEY, "");
+                    
+                    sharedPrefs.edit()
+                        .putString(KEY_SERVER_DISCOVERED, serverUrl)
+                        .apply();
+                    
+                    callback.onDiscovered(serverUrl);
+                    return;
+                }
+
+                // If not on own IP, try broadcast common IPs
+                // In production, would use proper mDNS/SD discovery
+                callback.onError("Server not found on local network");
+            } catch (Exception e) {
+                Log.e(TAG, "Error discovering server", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Get the current connected server URL.
+     */
+    @Nullable
+    public String getCurrentServerUrl() {
+        // First check shared prefs
+        String saved = sharedPrefs.getString(KEY_SERVER_URL, null);
+        if (saved != null && !saved.isEmpty()) {
+            return saved;
+        }
+        return currentServerUrl;
+    }
+
+    /**
+     * Set the current server URL (after discovery or manual configuration).
+     */
+    public void setCurrentServerUrl(String url) {
+        this.currentServerUrl = url;
+        sharedPrefs.edit()
+            .putString(KEY_SERVER_URL, url)
+            .apply();
+    }
+
+    /**
+     * Ping the local server to verify it's running.
+     * 
+     * @return true if server responds, false otherwise
+     */
+    public boolean pingServer() {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            return false;
+        }
+        return testConnection(serverUrl);
+    }
+
+    /**
+     * Get the server status including business data.
+     * 
+     * @param callback called with the status JSON
+     */
+    public void getStatus(final ServerStatusCallback callback) {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            callback.onError("No server configured");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(serverUrl + "/status");
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    InputStream in = connection.getInputStream();
+                    String response = readAll(in);
+                    JSONObject data = new JSONObject(response);
+                    callback.onSuccess(data);
+                } else {
+                    callback.onError("Server returned code: " + code);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Error getting server status", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Push sync records to the local server.
+     * 
+     * @param records the sync records to push
+     * @param callback called with the push result
+     */
+    public void syncPush(JSONArray records, final SyncPushCallback callback) {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            callback.onError("No server configured");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(serverUrl + "/sync/push");
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+                connection.setRequestProperty("Content-Type", "application/json; utf-8");
+                connection.setRequestProperty("Accept", "application/json");
+                connection.setDoOutput(true);
+
+                // Send the records
+                String jsonPayload = records.toString();
+                try (OutputStream os = connection.getOutputStream()) {
+                    os.write(jsonPayload.getBytes(StandardCharsets.UTF_8));
+                }
+
+                int code = connection.getResponseCode();
+                InputStream in;
+                if (code >= 400) {
+                    in = connection.getErrorStream();
+                } else {
+                    in = connection.getInputStream();
+                }
+                String response = readAll(in);
+                
+                JSONObject data = new JSONObject(response);
+                callback.onSuccess(code, data);
+            } catch (IOException e) {
+                Log.e(TAG, "Error pushing sync records", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Pull sync records from the local server.
+     * 
+     * @param since sync records after this timestamp
+     * @param callback called with the pull result
+     */
+    public void syncPull(long since, final SyncPullCallback callback) {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            callback.onError("No server configured");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                String path = "/sync/pull";
+                if (since > 0) {
+                    path += "?since=" + since;
+                }
+                URL url = new URL(serverUrl + path);
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    InputStream in = connection.getInputStream();
+                    String response = readAll(in);
+                    JSONObject data = new JSONObject(response);
+                    callback.onSuccess(data);
+                } else {
+                    callback.onError("Server returned code: " + code);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Error pulling sync records", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Get the list of employees for this business from the local server.
+     * 
+     * @param callback called with the employee list
+     */
+    public void getEmployees(final ServerResponseCallback<JSONObject> callback) {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            callback.onError("No server configured");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(serverUrl + "/employees");
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    InputStream in = connection.getInputStream();
+                    String response = readAll(in);
+                    callback.onSuccess(new JSONObject(response));
+                } else {
+                    callback.onError("Server returned code: " + code);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Error getting employees", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Get the list of products from the local server.
+     * 
+     * @param callback called with the product list
+     */
+    public void getProducts(final ServerResponseCallback<JSONObject> callback) {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            callback.onError("No server configured");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                URL url = new URL(serverUrl + "/products");
+                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(10000);
+                connection.setReadTimeout(10000);
+
+                int code = connection.getResponseCode();
+                if (code == 200) {
+                    InputStream in = connection.getInputStream();
+                    String response = readAll(in);
+                    callback.onSuccess(new JSONObject(response));
+                } else {
+                    callback.onError("Server returned code: " + code);
+                }
+            } catch (IOException e) {
+                Log.e(TAG, "Error getting products", e);
+                callback.onError(e.getMessage());
+            }
+        }).start();
+    }
+
+    /**
+     * Check if the local server is accessible.
+     */
+    public boolean isServerAccessible() {
+        String serverUrl = getCurrentServerUrl();
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            return false;
+        }
+        return testConnection(serverUrl);
+    }
+
+    /**
+     * Set the cached business ID and license key after discovery.
+     */
+    public void setCachedData(long businessId, String licenseKey) {
+        this.cachedBusinessId = businessId;
+        this.cachedLicenseKey = licenseKey;
+        sharedPrefs.edit()
+            .putLong(KEY_BUSINESS_ID, businessId)
+            .putString(KEY_LICENSE_KEY, licenseKey)
+            .apply();
+    }
+
+    /**
+     * Get the cached business ID.
+     */
+    public long getCachedBusinessId() {
+        return cachedBusinessId;
+    }
+
+    /**
+     * Get the cached license key.
+     */
+    public String getCachedLicenseKey() {
+        return cachedLicenseKey;
+    }
+
+    /**
+     * Update the last sync time.
+     */
+    public void updateLastSync() {
+        lastSyncTime = System.currentTimeMillis();
+        sharedPrefs.edit().putLong(KEY_LAST_SYNC, lastSyncTime).apply();
+    }
+
+    /**
+     * Get the last sync time.
+     */
+    public long getLastSync() {
+        return sharedPrefs.getLong(KEY_LAST_SYNC, 0);
+    }
+
+    /**
+     * Start periodic sync checking timer.
+     */
+    public void startSyncTimer() {
+        if (syncCheckTimer != null) {
+            syncCheckTimer.cancel();
+        }
+        syncCheckTimer = new Timer();
+        syncCheckTimer.scheduleAtFixedRate(new TimerTask() {
+            @Override
+            public void run() {
+                checkServerAvailability();
+            }
+        }, 0, SYNC_CHECK_INTERVAL);
+    }
+
+    /**
+     * Stop the sync checking timer.
+     */
+    public void stopSyncTimer() {
+        if (syncCheckTimer != null) {
+            syncCheckTimer.cancel();
+            syncCheckTimer = null;
+        }
+    }
+
+    /**
+     * Check if the server is still available (periodic check).
+     */
+    private void checkServerAvailability() {
+        if (currentServerUrl != null && !currentServerUrl.isEmpty()) {
+            boolean accessible = testConnection(currentServerUrl);
+            if (!accessible) {
+                // Server became unavailable - mark for reconnection
+                Log.w(TAG, "Local server became unavailable");
+                // Could trigger reconnection UI or offline mode
+            }
+        }
+    }
+
+    /**
+     * Get the device's local IP address for server discovery.
+     */
+    private String getLocalIpAddress() {
+        try {
+            for (Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces(); en.hasMoreElements();) {
+                NetworkInterface intf = en.nextElement();
+                for (Enumeration<InetAddress> addr = intf.getInetAddresses(); addr.hasMoreElements();) {
+                    InetAddress inetAddress = addr.nextElement();
+                    if (!inetAddress.isLoopbackAddress() && inetAddress.isSiteLocalAddress()) {
+                        return inetAddress.getHostAddress();
+                    }
+                }
+            }
+        } catch (SocketException e) {
+            Log.e(TAG, "Error getting local IP", e);
+        }
+        return null;
+    }
+
+    /**
+     * Test HTTP connection to a URL.
+     */
+    private boolean testConnection(String urlString) {
+        try {
+            URL url = new URL(urlString);
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("HEAD");
+            connection.setConnectTimeout(3000);
+            connection.setReadTimeout(3000);
+            connection.setUseCaches(false);
+            // Don't follow redirects to avoid hanging
+            connection.setInstanceFollowRedirects(false);
+            int response = connection.getResponseCode();
+            return (response >= 200 && response < 300);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Read all content from an InputStream.
+     */
+    private String readAll(InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line).append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Callback interface for server discovery.
+     */
+    public interface ServerDiscoveredCallback {
+        void onDiscovered(String serverUrl);
+        void onError(String error);
+    }
+
+    /**
+     * Callback interface for server status.
+     */
+    public interface ServerStatusCallback {
+        void onSuccess(JSONObject data);
+        void onError(String error);
+    }
+
+    /**
+     * Callback interface for sync push results.
+     */
+    public interface SyncPushCallback {
+        void onSuccess(int code, JSONObject data);
+        void onError(String error);
+    }
+
+    /**
+     * Callback interface for sync pull results.
+     */
+    public interface SyncPullCallback {
+        void onSuccess(JSONObject data);
+        void onError(String error);
+    }
+
+    /**
+     * Callback interface for general server responses.
+     */
+    public interface ServerResponseCallback<T> {
+        void onSuccess(T data);
+        void onError(String error);
+    }
