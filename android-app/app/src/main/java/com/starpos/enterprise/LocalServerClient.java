@@ -68,39 +68,86 @@ public class LocalServerClient {
     public void discoverServer(final ServerDiscoveredCallback callback) {
         new Thread(() -> {
             try {
-                // Get the device's local IP address
+                // Reuse a previously discovered address first.
+                String saved = sharedPrefs.getString(KEY_SERVER_DISCOVERED, "");
+                if (saved != null && !saved.trim().isEmpty()
+                        && testConnection(saved.trim())) {
+                    publishDiscoveredServer(saved.trim(), callback);
+                    return;
+                }
+
                 String localIp = getLocalIpAddress();
                 if (localIp == null) {
-                    callback.onError("Could not determine local IP");
+                    callback.onError("Could not determine local Wi-Fi/LAN IP");
                     return;
                 }
 
-                // Try the device's own IP on the local server port
-                String serverUrl = "http://" + localIp + ":" + LOCAL_SERVER_PORT;
-                
-                // Quick connectivity check
-                if (testConnection(serverUrl)) {
-                    // Server found on this IP
-                    currentServerUrl = serverUrl;
-                    cachedBusinessId = sharedPrefs.getLong(KEY_BUSINESS_ID, -1);
-                    cachedLicenseKey = sharedPrefs.getString(KEY_LICENSE_KEY, "");
-                    
-                    sharedPrefs.edit()
-                        .putString(KEY_SERVER_DISCOVERED, serverUrl)
-                        .apply();
-                    
-                    callback.onDiscovered(serverUrl);
+                // The Business Admin phone hosts port 8080. Scan the local
+                // /24 only; probing the Employee phone's own address is wrong.
+                String[] octets = localIp.split("\\.");
+                if (octets.length != 4) {
+                    callback.onError("Unsupported local IPv4 address");
                     return;
                 }
+                String subnet = octets[0] + "." + octets[1] + "." + octets[2] + ".";
+                java.util.concurrent.ExecutorService probes =
+                        java.util.concurrent.Executors.newFixedThreadPool(16);
+                java.util.concurrent.CountDownLatch finished =
+                        new java.util.concurrent.CountDownLatch(254);
+                java.util.concurrent.atomic.AtomicReference<String> found =
+                        new java.util.concurrent.atomic.AtomicReference<>(null);
+                java.util.concurrent.atomic.AtomicBoolean completed =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
 
-                // If not on own IP, try broadcast common IPs
-                // In production, would use proper mDNS/SD discovery
-                callback.onError("Server not found on local network");
+                for (int host = 1; host <= 254; host++) {
+                    final String candidate = subnet + host;
+                    if (candidate.equals(localIp)) {
+                        finished.countDown();
+                        continue;
+                    }
+                    probes.execute(() -> {
+                        try {
+                            if (found.get() == null
+                                    && testConnection("http://" + candidate + ":" + LOCAL_SERVER_PORT)) {
+                                found.compareAndSet(null,
+                                        "http://" + candidate + ":" + LOCAL_SERVER_PORT);
+                            }
+                        } finally {
+                            finished.countDown();
+                        }
+                    });
+                }
+
+                boolean completedScan = finished.await(12, java.util.concurrent.TimeUnit.SECONDS);
+                probes.shutdownNow();
+                String serverUrl = found.get();
+                if (serverUrl != null && completed.compareAndSet(false, true)) {
+                    publishDiscoveredServer(serverUrl, callback);
+                } else {
+                    callback.onError(completedScan
+                            ? "Business server not found on this local network"
+                            : "Local server scan timed out; check that both phones use the same Wi-Fi");
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                callback.onError("Server discovery was interrupted");
             } catch (Exception e) {
                 Log.e(TAG, "Error discovering server", e);
-                callback.onError(e.getMessage());
+                callback.onError(e.getMessage() == null ? "Server discovery failed" : e.getMessage());
             }
-        }).start();
+        }, "starpos-server-discovery").start();
+    }
+
+    private void publishDiscoveredServer(String serverUrl,
+            ServerDiscoveredCallback callback) {
+        currentServerUrl = serverUrl;
+        cachedBusinessId = sharedPrefs.getLong(KEY_BUSINESS_ID, -1);
+        cachedLicenseKey = sharedPrefs.getString(KEY_LICENSE_KEY, "");
+        sharedPrefs.edit()
+                .putString(KEY_SERVER_DISCOVERED, serverUrl)
+                .putString(KEY_SERVER_URL, serverUrl)
+                .apply();
+        callback.onDiscovered(serverUrl);
     }
 
     /**
@@ -591,19 +638,23 @@ public class LocalServerClient {
      * Test HTTP connection to a URL.
      */
     private boolean testConnection(String urlString) {
+        HttpURLConnection connection = null;
         try {
-            URL url = new URL(urlString);
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            connection.setRequestMethod("HEAD");
-            connection.setConnectTimeout(3000);
-            connection.setReadTimeout(3000);
+            URL url = new URL(urlString.endsWith("/")
+                    ? urlString + "ping" : urlString + "/ping");
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("GET");
+            connection.setConnectTimeout(450);
+            connection.setReadTimeout(650);
             connection.setUseCaches(false);
-            // Don't follow redirects to avoid hanging
             connection.setInstanceFollowRedirects(false);
+            connection.setRequestProperty("Accept", "application/json");
             int response = connection.getResponseCode();
-            return (response >= 200 && response < 300);
+            return response == 200;
         } catch (IOException e) {
             return false;
+        } finally {
+            if (connection != null) connection.disconnect();
         }
     }
 
