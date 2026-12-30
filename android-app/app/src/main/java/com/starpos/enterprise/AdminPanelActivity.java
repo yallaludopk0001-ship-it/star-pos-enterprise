@@ -397,19 +397,33 @@ public class AdminPanelActivity extends Activity {
             .setTitle("EMPLOYEE EVENT")
             .setMessage(detail)
             .setNegativeButton("BACK", (d, w) -> showLanInbox());
-        if ("sale".equalsIgnoreCase(entity) && "PENDING_REVIEW".equals(status)) {
-            dialog.setPositiveButton("APPLY SALE", (d, w) ->
-                applyLanSaleFromInbox(inboxId, eventUuid, payload));
+        if (("sale".equalsIgnoreCase(entity)
+                || "stock_adjustment".equalsIgnoreCase(entity))
+            && "PENDING_REVIEW".equals(status)) {
+            String action = "sale".equalsIgnoreCase(entity)
+                ? "APPLY SALE" : "APPLY STOCK CHANGE";
+            dialog.setPositiveButton(action, (d, w) ->
+                applyLanEventFromInbox(inboxId, eventUuid, entity, payload));
         } else {
             dialog.setPositiveButton("CLOSE", null);
         }
         dialog.show();
     }
 
-    private void applyLanSaleFromInbox(long inboxId, String eventUuid, String payload) {
+    private void applyLanEventFromInbox(
+        long inboxId, String eventUuid, String entity, String payload
+    ) {
         try {
-            org.json.JSONObject sale = new org.json.JSONObject(payload);
-            String result = database.applyLanSaleEvent(eventUuid, sale);
+            org.json.JSONObject event = new org.json.JSONObject(payload);
+            String result;
+            if ("sale".equalsIgnoreCase(entity)) {
+                result = database.applyLanSaleEvent(eventUuid, event);
+            } else if ("stock_adjustment".equalsIgnoreCase(entity)) {
+                result = database.applyLanStockAdjustmentEvent(eventUuid, event);
+            } else {
+                result = "This event type is not supported for automatic application";
+            }
+
             if (result == null || "DUPLICATE".equals(result)) {
                 android.content.ContentValues values = new android.content.ContentValues();
                 values.put("status", "APPLIED");
@@ -418,20 +432,20 @@ public class AdminPanelActivity extends Activity {
                 db().update("lan_sync_inbox", values,
                     "id = ? AND business_id = ? AND event_uuid = ?",
                     new String[]{String.valueOf(inboxId), String.valueOf(businessId), eventUuid});
-                Toast.makeText(this,
-                    "Employee sale added to Business records" +
+                String label = "sale".equalsIgnoreCase(entity) ? "Employee sale" : "Stock adjustment";
+                Toast.makeText(this, label + " applied to Business records" +
                     ("DUPLICATE".equals(result) ? " (already applied)" : ""),
                     Toast.LENGTH_LONG).show();
                 showLanInbox();
             } else {
                 new AlertDialog.Builder(this)
-                    .setTitle("SALE NOT APPLIED")
-                    .setMessage(result + "\n\nStock and sales records were not changed.")
+                    .setTitle("EVENT NOT APPLIED")
+                    .setMessage(result + "\n\nBusiness records were not changed.")
                     .setPositiveButton("OK", null)
                     .show();
             }
         } catch (Exception e) {
-            Toast.makeText(this, "Sale review failed: " + e.getMessage(),
+            Toast.makeText(this, "Event review failed: " + e.getMessage(),
                 Toast.LENGTH_LONG).show();
         }
     }
