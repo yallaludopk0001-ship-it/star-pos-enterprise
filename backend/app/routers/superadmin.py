@@ -254,6 +254,46 @@ def set_business_status(
     return {"message": "Business " + status}
 
 
+@router.get("/admins/{admin_id}/employee-creation")
+def get_employee_creation_setting(admin_id: int, connection=Depends(get_db)):
+    row = connection.execute(
+        "SELECT id, username, business_id, employee_creation_unlocked FROM admins WHERE id = ?",
+        (admin_id,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    return {"admin_id": row["id"], "username": row["username"],
+            "business_id": row["business_id"],
+            "unlocked": bool(row["employee_creation_unlocked"])}
+
+
+@router.put("/admins/{admin_id}/employee-creation")
+def set_employee_creation_setting(
+    admin_id: int, payload: StatusRequest,
+    principal=Depends(require_super_admin), connection=Depends(get_db),
+):
+    status = payload.status.strip().upper()
+    if status not in ("LOCKED", "UNLOCKED"):
+        raise HTTPException(status_code=400, detail="Status must be LOCKED or UNLOCKED")
+    row = connection.execute(
+        "SELECT id, username, business_id FROM admins WHERE id = ?", (admin_id,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    unlocked = 1 if status == "UNLOCKED" else 0
+    with connection:
+        connection.execute(
+            "UPDATE admins SET employee_creation_unlocked = ?, updated_at = ? WHERE id = ?",
+            (unlocked, now(), admin_id),
+        )
+        log_activity(
+            connection, "SUPER_ADMIN", principal["id"], row["business_id"],
+            "EMPLOYEE_CREATION_" + status, "admins", admin_id, row["username"],
+        )
+    return {"admin_id": admin_id, "username": row["username"],
+            "unlocked": bool(unlocked), "status": status}
+
+
 @router.get("/settings")
 def settings(connection=Depends(get_db)):
     return {
