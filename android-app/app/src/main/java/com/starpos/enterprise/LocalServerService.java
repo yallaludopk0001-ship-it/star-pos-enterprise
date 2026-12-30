@@ -1,11 +1,19 @@
 package com.starpos.enterprise;
 
 import android.app.Service;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.io.IOException;
 import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.util.Enumeration;
@@ -21,6 +29,8 @@ import java.util.Enumeration;
 public class LocalServerService extends Service {
 
     private static final String TAG = "LocalServerService";
+    private static final String CHANNEL_ID = "starpos_local_server";
+    private static volatile boolean serviceRunning = false;
 
     // Server configuration
     private static final int LOCAL_SERVER_PORT = 8080;
@@ -51,11 +61,13 @@ public class LocalServerService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        createNotificationChannel();
         Log.i(TAG, "LocalServerService onCreate");
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        startForeground(8080, buildNotification());
         String action = intent != null ? intent.getAction() : null;
 
         if ("com.starpos.start_local_server".equals(action)) {
@@ -116,6 +128,7 @@ public class LocalServerService extends Service {
                     Log.e(TAG, "Error starting local server", e);
                 }
                 isRunning = false;
+                serviceRunning = false;
             }
         });
 
@@ -265,6 +278,7 @@ public class LocalServerService extends Service {
 
     private void stopLocalServer() {
         isRunning = false;
+        serviceRunning = false;
         if (serverThread != null) {
             serverThread.interrupt();
             serverThread = null;
@@ -300,9 +314,9 @@ public class LocalServerService extends Service {
         intent.putExtra("business_id", businessId);
         intent.putExtra("business_license_key", businessLicenseKey);
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            return context.startForegroundService(intent);
+            return intent;
         } else {
-            return context.startService(intent);
+            return intent;
         }
     }
 
@@ -325,8 +339,55 @@ public class LocalServerService extends Service {
      * @return true if the server is running
      */
     public static boolean isLocalServerRunning(Context context) {
-        // Check Service status - in production would use ActivityManager
-        // For now, check via intent
-        return false; // Simplified - actual implementation would check service
+        return serviceRunning;
+    }
+
+    public static String getCurrentServerUrl(Context context) {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces.hasMoreElements()) {
+                Enumeration<InetAddress> addresses = interfaces.nextElement().getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (!address.isLoopbackAddress() && address.isSiteLocalAddress()) {
+                        return "http://" + address.getHostAddress() + ":" + LOCAL_SERVER_PORT;
+                    }
+                }
+            }
+        } catch (SocketException e) {
+            Log.e(TAG, "Unable to determine local server address", e);
+        }
+        return null;
+    }
+
+    public static boolean pingServer(Context context) {
+        if (!serviceRunning) return false;
+        try (Socket socket = new Socket()) {
+            socket.connect(new java.net.InetSocketAddress(
+                    InetAddress.getByName("127.0.0.1"), LOCAL_SERVER_PORT), 1500);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "STAR POS Local Server", NotificationManager.IMPORTANCE_LOW);
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.createNotificationChannel(channel);
+        }
+    }
+
+    private Notification buildNotification() {
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        return builder.setContentTitle("STAR POS Business Server")
+                .setContentText("Local employee synchronization server is running")
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setOngoing(true)
+                .build();
     }
 }
