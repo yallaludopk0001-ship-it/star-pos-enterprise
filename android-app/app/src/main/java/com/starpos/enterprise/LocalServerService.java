@@ -434,6 +434,51 @@ public class LocalServerService extends Service {
                         response = result.toString();
                     }
                 }
+            } else if ("GET".equals(method) && "/sync/pull".equals(path)) {
+                String token = authorization != null && authorization.startsWith("Bearer ")
+                    ? authorization.substring(7).trim() : "";
+                helper = new ProductDatabaseHelper(getApplicationContext());
+                SQLiteDatabase db = helper.getReadableDatabase();
+                SessionManager.Session session = SessionManager.validate(db, token);
+                if (session == null
+                    || !SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)
+                    || session.businessId != businessId
+                    || session.deviceId == null || session.deviceId.trim().isEmpty()) {
+                    status = 401;
+                    response = "{\"error\":\"Unauthorized\"}";
+                } else {
+                    // Return review receipts only. Never expose pending event payloads
+                    // or other employees' records to an Employee device.
+                    long since = Math.max(0L, queryLong(query, "since", 0L));
+                    int limit = Math.max(1, Math.min(100, queryInt(query, "limit", 100)));
+                    JSONArray receipts = new JSONArray();
+                    Cursor receiptCursor = db.rawQuery(
+                        "SELECT event_uuid, status, reviewed_at, review_note " +
+                        "FROM lan_sync_inbox WHERE business_id = ? AND employee_id = ? " +
+                        "AND device_id = ? AND status IN ('APPLIED','REJECTED') " +
+                        "AND CAST(COALESCE(reviewed_at, '0') AS INTEGER) > ? " +
+                        "ORDER BY id ASC LIMIT ?",
+                        new String[]{String.valueOf(businessId),
+                            String.valueOf(session.principalId), session.deviceId,
+                            String.valueOf(since), String.valueOf(limit)});
+                    try {
+                        while (receiptCursor.moveToNext()) {
+                            JSONObject receipt = new JSONObject();
+                            receipt.put("event_id", receiptCursor.getString(0));
+                            receipt.put("status", receiptCursor.getString(1));
+                            receipt.put("reviewed_at", receiptCursor.getString(2));
+                            receipt.put("review_note", receiptCursor.getString(3));
+                            receipts.put(receipt);
+                        }
+                    } finally {
+                        receiptCursor.close();
+                    }
+                    JSONObject result = new JSONObject();
+                    result.put("business_id", businessId);
+                    result.put("receipts", receipts);
+                    result.put("count", receipts.length());
+                    response = result.toString();
+                }
             } else {
                 status = 404;
                 response = "{\"error\":\"Endpoint not found\"}";
