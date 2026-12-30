@@ -9,6 +9,15 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
+import android.database.sqlite.SQLiteDatabase;
+
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -141,124 +150,170 @@ public class LocalServerService extends Service {
         Log.i(TAG, "LocalBusinessServer started successfully");
     }
 
-    private void handleClient(java.net.Socket clientSocket) {
-        try {
-            // Read the request
-            java.io.BufferedReader in = new java.io.BufferedReader(
-                new java.io.InputStreamReader(clientSocket.getInputStream()));
-            java.io.PrintWriter out = new java.io.PrintWriter(
-                clientSocket.getOutputStream(), true);
-
-            String inputLine;
-            StringBuilder request = new StringBuilder();
-
-            // Read until we get the full HTTP request line
-            while ((inputLine = in.readLine()) != null && !inputLine.isEmpty()) {
-                request.append(inputLine).append("\r\n");
+    private void handleClient(Socket clientSocket) {
+        ProductDatabaseHelper helper = null;
+        try (Socket socket = clientSocket) {
+            socket.setSoTimeout(8000);
+            InputStream raw = new BufferedInputStream(socket.getInputStream());
+            String requestLine = readHttpLine(raw, 2048);
+            if (requestLine == null || requestLine.isEmpty()) {
+                writeHttpResponse(socket, 400, "{\\"error\\":\\"Bad request\\"}");
+                return;
             }
 
-            String method = "";
-            String path = "";
-            String protocol = "HTTP/1.1";
-
-            if (request.length() > 0) {
-                // Parse the first line: METHOD PATH PROTOCOL
-                String firstLine = request.toString().split("\r\n")[0];
-                String[] parts = firstLine.split(" ");
-                if (parts.length >= 3) {
-                    method = parts[0];
-                    path = parts[1];
-                    protocol = parts.length > 2 ? parts[2] : "HTTP/1.1";
+            String[] requestParts = requestLine.split(" ");
+            if (requestParts.length != 3) {
+                writeHttpResponse(socket, 400, "{\\"error\\":\\"Bad request\\"}");
+                return;
+            }
+            String method = requestParts[0].toUpperCase(Locale.US);
+            String path = requestParts[1];
+            int contentLength = 0;
+            String authorization = null;
+            int headerBytes = requestLine.length();
+            while (true) {
+                String line = readHttpLine(raw, 4096);
+                if (line == null) throw new IOException("Incomplete HTTP headers");
+                headerBytes += line.length();
+                if (headerBytes > 16384) {
+                    writeHttpResponse(socket, 431, "{\\"error\\":\\"Headers too large\\"}");
+                    return;
+                }
+                if (line.isEmpty()) break;
+                int colon = line.indexOf(':');
+                if (colon <= 0) continue;
+                String name = line.substring(0, colon).trim().toLowerCase(Locale.US);
+                String value = line.substring(colon + 1).trim();
+                if ("content-length".equals(name)) {
+                    try { contentLength = Integer.parseInt(value); }
+                    catch (NumberFormatException e) {
+                        writeHttpResponse(socket, 400, "{\\"error\\":\\"Invalid content length\\"}");
+                        return;
+                    }
+                } else if ("authorization".equals(name)) {
+                    authorization = value;
+                } else if ("transfer-encoding".equals(name)) {
+                    writeHttpResponse(socket, 400, "{\\"error\\":\\"Transfer encoding is not supported\\"}");
+                    return;
                 }
             }
-
-            // Handle different endpoints
-            String response = null;
-            int statusCode = 200;
-
-            switch (path) {
-                case "/ping":
-                    response = "{\"status\":\"ok\",\"message\":\"Admin server running\"}";
-                    break;
-
-                case "/status":
-                    // Never expose the business license key over the LAN.
-                    response = String.format(
-                        "{\"status\":\"running\",\"business_id\":%d}",
-                        businessId);
-                    break;
-                case "/sync/push":
-                    // Fail closed until authenticated transaction persistence is implemented.
-                    statusCode = 501;
-                    response = "{\"error\":\"Local transaction sync endpoint is not configured\",\"accepted\":0}";
-                    break;
-
-                case "/sync/pull":
-                    statusCode = 501;
-                    response = "{\"error\":\"Local transaction sync endpoint is not configured\",\"records\":[]}";
-                    break;
-                case "/employees":
-                    // Return employee list for this business
-                    // In production, would query the local database
-                    response = "{\"users\":[],\"branches\":[],\"warehouses\":[],\"roles\":[]}";
-                    break;
-
-                case "/products":
-                    response = "{\"products\":[]}";
-                    break;
-
-                case "/inventory":
-                    response = "{\"inventory\":[]}";
-                    break;
-
-                case "/sales":
-                    response = "{\"sales\":[]}";
-                    break;
-
-                case "/purchases":
-                    response = "{\"purchases\":[]}";
-                    break;
-
-                case "/customers":
-                    response = "{\"customers\":[]}";
-                    break;
-
-                case "/suppliers":
-                    response = "{\"suppliers\":[]}";
-                    break;
-
-                default:
-                    statusCode = 404;
-                    response = "{\"error\":\"Endpoint not found\"}";
-                    break;
+            if (contentLength < 0 || contentLength > 65536) {
+                writeHttpResponse(socket, 413, "{\\"error\\":\\"Request body too large\\"}");
+                return;
             }
+            byte[] bodyBytes = new byte[contentLength];
+            int offset = 0;
+            while (offset < contentLength) {
+                int count = raw.read(bodyBytes, offset, contentLength - offset);
+                if (count < 0) throw new IOException("Incomplete request body");
+                offset += count;
+            }
+            String body = new String(bodyBytes, StandardCharsets.UTF_8);
+            String response;
+            int status = 200;
 
-            // Send HTTP response
-            String reason = statusCode == 200 ? "OK"
-                : statusCode == 404 ? "Not Found"
-                : statusCode == 501 ? "Not Implemented" : "Error";
-            if (response == null) response = "{\"error\":\"Empty response\"}";
-            byte[] responseBytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            String httpResponse = protocol + " " + statusCode + " " + reason + "\r\n" +
-                "Content-Type: application/json; charset=utf-8\r\n" +
-                "Content-Length: " + responseBytes.length + "\r\n" +
-                "Connection: close\r\n" +
-                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
-                "Pragma: no-cache\r\n" +
-                "Expires: 0\r\n" +
-                "\r\n" + response;
-            out.print(httpResponse);
-            out.flush();
-
-        } catch (IOException e) {
-            Log.e(TAG, "Error handling client", e);
+            if ("GET".equals(method) && "/ping".equals(path)) {
+                response = "{\\"status\\":\\"ok\\",\\"message\\":\\"Admin server running\\"}";
+            } else if ("GET".equals(method) && "/status".equals(path)) {
+                response = String.format(Locale.US,
+                    "{\\"status\\":\\"running\\",\\"business_id\\":%d}", businessId);
+            } else if ("POST".equals(method) && "/lan/auth/login".equals(path)) {
+                JSONObject input = new JSONObject(body);
+                String username = input.optString("username", "");
+                String password = input.optString("password", "");
+                String remoteDeviceId = input.optString("device_id", "");
+                helper = new ProductDatabaseHelper(getApplicationContext());
+                SQLiteDatabase db = helper.getWritableDatabase();
+                db.beginTransaction();
+                try {
+                    AuthManager auth = new AuthManager(getApplicationContext());
+                    AuthManager.LoginResult login = auth.authenticateEmployeeForLan(
+                        db, username, password, remoteDeviceId, businessId);
+                    if (!login.success) {
+                        status = 401;
+                        response = "{\\"error\\":\\"Invalid employee credentials\\"}";
+                    } else {
+                        SessionManager.Session session = SessionManager.create(
+                            db, SessionManager.PRINCIPAL_EMPLOYEE,
+                            login.principalId, businessId, remoteDeviceId);
+                        JSONObject result = new JSONObject();
+                        result.put("token", session.rawToken);
+                        result.put("principal_type", SessionManager.PRINCIPAL_EMPLOYEE);
+                        result.put("principal_id", session.principalId);
+                        result.put("business_id", businessId);
+                        result.put("display_name", login.displayName == null ? username : login.displayName);
+                        result.put("expires_at", session.expiresAt);
+                        response = result.toString();
+                    }
+                    db.setTransactionSuccessful();
+                } finally {
+                    db.endTransaction();
+                }
+            } else if ("GET".equals(method) && "/lan/auth/check".equals(path)) {
+                String token = authorization != null && authorization.startsWith("Bearer ")
+                    ? authorization.substring(7).trim() : "";
+                helper = new ProductDatabaseHelper(getApplicationContext());
+                SQLiteDatabase db = helper.getReadableDatabase();
+                SessionManager.Session session = SessionManager.validate(db, token);
+                if (session == null
+                    || !SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)
+                    || session.businessId != businessId) {
+                    status = 401;
+                    response = "{\\"error\\":\\"Unauthorized\\"}";
+                } else {
+                    response = "{\\"status\\":\\"authenticated\\"}";
+                }
+            } else if ("POST".equals(method) && path.startsWith("/sync/")) {
+                status = 501;
+                response = "{\\"error\\":\\"LAN data sync is not implemented yet\\"}";
+            } else {
+                status = 404;
+                response = "{\\"error\\":\\"Endpoint not found\\"}";
+            }
+            writeHttpResponse(socket, status, response);
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "Malformed JSON request", e);
+            try { writeHttpResponse(clientSocket, 400, "{\\"error\\":\\"Malformed JSON\\"}"); }
+            catch (IOException ignored) { }
+        } catch (Exception e) {
+            Log.e(TAG, "Error handling client connection", e);
+            try { writeHttpResponse(clientSocket, 500, "{\\"error\\":\\"Internal server error\\"}"); }
+            catch (IOException ignored) { }
         } finally {
-            try {
-                clientSocket.close();
-            } catch (IOException e) {
-                // Ignore
-            }
+            if (helper != null) helper.close();
         }
+    }
+
+    private String readHttpLine(InputStream input, int maxBytes) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        int value;
+        while ((value = input.read()) != -1) {
+            if (value == '\\n') break;
+            if (value != '\\r') line.write(value);
+            if (line.size() > maxBytes) throw new IOException("HTTP line too long");
+        }
+        if (value == -1 && line.size() == 0) return null;
+        return line.toString("UTF-8");
+    }
+
+    private void writeHttpResponse(Socket socket, int statusCode, String response)
+            throws IOException {
+        byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+        String reason = statusCode == 200 ? "OK"
+            : statusCode == 400 ? "Bad Request"
+            : statusCode == 401 ? "Unauthorized"
+            : statusCode == 404 ? "Not Found"
+            : statusCode == 413 ? "Payload Too Large"
+            : statusCode == 431 ? "Request Header Fields Too Large"
+            : statusCode == 501 ? "Not Implemented" : "Internal Server Error";
+        String headers = "HTTP/1.1 " + statusCode + " " + reason + "\\r\\n"
+            + "Content-Type: application/json; charset=utf-8\\r\\n"
+            + "Content-Length: " + bytes.length + "\\r\\n"
+            + "Connection: close\\r\\n"
+            + "Cache-Control: no-store\\r\\n\\r\\n";
+        socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().write(bytes);
+        socket.getOutputStream().flush();
     }
 
     private void stopLocalServer() {
