@@ -461,7 +461,7 @@ public class LocalServerClient {
             connection.setInstanceFollowRedirects(false);
             int response = connection.getResponseCode();
             return (response >= 200 && response < 300);
-        } catch (IOException | org.json.JSONException e) {
+        } catch (IOException e) {
             return false;
         }
     }
