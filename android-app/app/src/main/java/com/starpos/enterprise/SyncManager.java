@@ -291,6 +291,43 @@ public final class SyncManager {
         return batch;
     }
 
+
+    /**
+     * Returns pending events for the Business Admin LAN relay.
+     * event_id is stable across retries; central-server batches keep their
+     * existing wire format and do not expose this field.
+     */
+    public static OutboxBatch nextLanBatch(SQLiteDatabase db, int limit) {
+        OutboxBatch batch = new OutboxBatch();
+        Cursor c = db.rawQuery(
+            "SELECT id, event_uuid, entity, entity_id, operation, payload, created_at " +
+            "FROM sync_outbox WHERE synced = 0 ORDER BY id ASC LIMIT ?",
+            new String[]{String.valueOf(limit <= 0 ? 100 : Math.min(limit, 100))}
+        );
+        try {
+            while (c.moveToNext()) {
+                try {
+                    String eventId = c.getString(1);
+                    if (eventId == null || eventId.trim().isEmpty()) continue;
+                    JSONObject record = new JSONObject();
+                    record.put("event_id", eventId);
+                    record.put("entity", c.getString(2));
+                    record.put("entity_id", String.valueOf(c.getLong(3)));
+                    record.put("operation", c.getString(4));
+                    record.put("payload", c.getString(5));
+                    record.put("updated_at", c.getString(6));
+                    batch.records.put(record);
+                    batch.ids.add(c.getLong(0));
+                } catch (Exception ignored) {
+                    // A malformed event stays pending for diagnostics.
+                }
+            }
+        } finally {
+            c.close();
+        }
+        return batch;
+    }
+
     public static void markSynced(SQLiteDatabase db, List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             return;
