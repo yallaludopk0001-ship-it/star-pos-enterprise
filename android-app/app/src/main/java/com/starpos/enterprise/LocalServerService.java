@@ -184,18 +184,18 @@ public class LocalServerService extends Service {
                 case "/status":
                     // Never expose the business license key over the LAN.
                     response = String.format(
-                        "{\\"status\\":\\"running\\",\\"business_id\\":%d}",
+                        "{\"status\":\"running\",\"business_id\":%d}",
                         businessId);
                     break;
                 case "/sync/push":
                     // Fail closed until authenticated transaction persistence is implemented.
                     statusCode = 501;
-                    response = "{\\"error\\":\\"Local transaction sync endpoint is not configured\\",\\"accepted\\":0}";
+                    response = "{\"error\":\"Local transaction sync endpoint is not configured\",\"accepted\":0}";
                     break;
 
                 case "/sync/pull":
                     statusCode = 501;
-                    response = "{\\"error\\":\\"Local transaction sync endpoint is not configured\\",\\"records\\":[]}";
+                    response = "{\"error\":\"Local transaction sync endpoint is not configured\",\"records\":[]}";
                     break;
                 case "/employees":
                     // Return employee list for this business
@@ -237,9 +237,9 @@ public class LocalServerService extends Service {
             String reason = statusCode == 200 ? "OK"
                 : statusCode == 404 ? "Not Found"
                 : statusCode == 501 ? "Not Implemented" : "Error";
-            if (response == null) response = "{\\"error\\":\\"Empty response\\"}";
+            if (response == null) response = "{\"error\":\"Empty response\"}";
             byte[] responseBytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            String httpResponse = protocol + " " + statusCode + " " + reason + "\\r\\n" +
+            String httpResponse = protocol + " " + statusCode + " " + reason + "\r\n" +
                 "Content-Type: application/json; charset=utf-8\\r\\n" +
                 "Content-Length: " + responseBytes.length + "\\r\\n" +
                 "Connection: close\\r\\n" +
