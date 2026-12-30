@@ -520,3 +520,4 @@ public class LocalServerClient {
         void onSuccess(T data);
         void onError(String error);
     }
+}
