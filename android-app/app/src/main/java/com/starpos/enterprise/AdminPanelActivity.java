@@ -135,6 +135,11 @@ public class AdminPanelActivity extends Activity {
                 startActivity(new Intent(this, BusinessBranchActivity.class)));
         }
 
+        if (isAdmin()) {
+            navButton("SECRET SETTINGS", v ->
+                startActivity(new Intent(this, SecretSettingsActivity.class)));
+        }
+
         if (isAdmin() || allowed("EMPLOYEES_MANAGE")) {
             navButton("EMPLOYEES", v ->
                 startActivity(new Intent(this, EmployeeActivity.class)));
