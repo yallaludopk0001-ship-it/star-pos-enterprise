@@ -407,7 +407,37 @@ public class AdminPanelActivity extends Activity {
         } else {
             dialog.setPositiveButton("CLOSE", null);
         }
+        if ("PENDING_REVIEW".equals(status)) {
+            dialog.setNeutralButton("REJECT EVENT", (d, w) ->
+                confirmRejectLanEvent(inboxId, eventUuid));
+        }
         dialog.show();
+    }
+
+    /** Rejects an unsupported or unwanted Employee event without changing POS data. */
+    private void confirmRejectLanEvent(long inboxId, String eventUuid) {
+        new AlertDialog.Builder(this)
+            .setTitle("REJECT EMPLOYEE EVENT?")
+            .setMessage("This event will be marked REJECTED and will not change Business records.")
+            .setNegativeButton("CANCEL", null)
+            .setPositiveButton("REJECT", (d, w) -> {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put("status", "REJECTED");
+                values.put("reviewed_at", String.valueOf(System.currentTimeMillis()));
+                values.put("review_note", "Rejected by Business Admin");
+                int changed = db().update("lan_sync_inbox", values,
+                    "id = ? AND business_id = ? AND event_uuid = ? AND status = 'PENDING_REVIEW'",
+                    new String[]{String.valueOf(inboxId), String.valueOf(businessId), eventUuid});
+                if (changed == 1) {
+                    Toast.makeText(this, "Employee event rejected; Business data unchanged.",
+                        Toast.LENGTH_LONG).show();
+                    showLanInbox();
+                } else {
+                    Toast.makeText(this, "Event already reviewed or no longer available.",
+                        Toast.LENGTH_LONG).show();
+                }
+            })
+            .show();
     }
 
     private void applyLanEventFromInbox(
