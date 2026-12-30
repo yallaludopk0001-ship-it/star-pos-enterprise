@@ -1032,7 +1032,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 preparedLine.quantity = quantity;
                 preparedLine.salePrice = salePrice;
                 preparedLine.lineTotal = lineTotal;
-                preparedLine.profit = (salePrice - purchasePrice) * quantity;
+                preparedLine.profit = (salePrice - preparedLine.purchasePrice) * quantity;
                 calculatedTotal += lineTotal;
                 prepared.add(preparedLine);
             }
