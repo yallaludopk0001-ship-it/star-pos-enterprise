@@ -155,8 +155,98 @@ public class EmployeeLoginActivity extends Activity {
                     url, u, p, DeviceIdentity.deviceId(this), "employee"
                 );
                 if (!login.success || login.data == null) {
+                    // If the central server is unreachable, try the Business
+                    // Admin phone's built-in LAN server. This uses a separate
+                    // token store and never overwrites the central sync token.
+                    if (url.startsWith("http://")) {
+                        try {
+                            JSONObject lanBody = new JSONObject();
+                            lanBody.put("username", u);
+                            lanBody.put("password", p);
+                            lanBody.put("device_id", DeviceIdentity.deviceId(this));
+                            java.net.HttpURLConnection connection =
+                                (java.net.HttpURLConnection) new java.net.URL(
+                                    url.replaceAll("/+$", "") + "/lan/auth/login"
+                                ).openConnection();
+                            connection.setRequestMethod("POST");
+                            connection.setConnectTimeout(4000);
+                            connection.setReadTimeout(6000);
+                            connection.setDoOutput(true);
+                            connection.setRequestProperty(
+                                "Content-Type", "application/json; charset=utf-8"
+                            );
+                            byte[] payload = lanBody.toString().getBytes(
+                                java.nio.charset.StandardCharsets.UTF_8
+                            );
+                            connection.setFixedLengthStreamingMode(payload.length);
+                            try (java.io.OutputStream output = connection.getOutputStream()) {
+                                output.write(payload);
+                            }
+                            int code = connection.getResponseCode();
+                            java.io.InputStream stream = code >= 200 && code < 400
+                                ? connection.getInputStream() : connection.getErrorStream();
+                            StringBuilder text = new StringBuilder();
+                            if (stream != null) {
+                                try (java.io.BufferedReader reader =
+                                    new java.io.BufferedReader(new java.io.InputStreamReader(
+                                        stream, java.nio.charset.StandardCharsets.UTF_8))) {
+                                    String line;
+                                    while ((line = reader.readLine()) != null) text.append(line);
+                                }
+                            }
+                            connection.disconnect();
+                            if (code == 200) {
+                                JSONObject data = new JSONObject(text.toString());
+                                String lanToken = data.optString("token", "");
+                                long lanBusinessId = data.optLong("business_id", 0);
+                                long employeeId = data.optLong("principal_id", 0);
+                                if (!lanToken.isEmpty() && lanBusinessId > 0 && employeeId > 0) {
+                                    runOnUiThread(() -> {
+                                        if (isFinishing() || isDestroyed()) return;
+                                        try {
+                                            getSharedPreferences(
+                                                "STAR_POS_LAN_SESSION", MODE_PRIVATE
+                                            ).edit()
+                                                .putString("lan_token", lanToken)
+                                                .putString("lan_server_url", url.replaceAll("/+$", ""))
+                                                .putLong("business_id", lanBusinessId)
+                                                .putLong("employee_id", employeeId)
+                                                .apply();
+                                            SessionManager.Session localSession =
+                                                auth.completeCentralSession(
+                                                    db(), SessionManager.PRINCIPAL_EMPLOYEE,
+                                                    employeeId, lanBusinessId
+                                                );
+                                            if (localSession != null) {
+                                                Intent intent = new Intent(
+                                                    this, EmployeeDashboardActivity.class
+                                                );
+                                                intent.setFlags(
+                                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                                    | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                                );
+                                                startActivity(intent);
+                                                finish();
+                                            } else {
+                                                toast("LAN session could not be created");
+                                            }
+                                        } catch (Exception e) {
+                                            toast("LAN login error: " + e.getMessage());
+                                        }
+                                    });
+                                    return;
+                                }
+                            }
+                        } catch (Exception lanError) {
+                            android.util.Log.w(
+                                "EmployeeLogin", "LAN login fallback failed", lanError
+                            );
+                        }
+                    }
                     runOnUiThread(() -> toast(
-                        login.message == null ? "Login failed" : login.message
+                        login.message == null
+                            ? "Central and local server login failed"
+                            : "Central login failed; LAN login unavailable: " + login.message
                     ));
                     return;
                 }
