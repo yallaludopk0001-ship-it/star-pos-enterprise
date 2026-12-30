@@ -383,10 +383,49 @@ public class LocalServerClient {
                         return;
                     }
 
-                    // Older servers return the entire catalog and have no snapshot cursor.
+                    // Support older full-catalog servers and the previous offset-paged API.
                     if (!page.has("snapshot_max_id")) {
                         for (int i = 0; i < pageProducts.length(); i++) {
                             allProducts.put(pageProducts.getJSONObject(i));
+                        }
+                        int legacyTotal = page.optInt("total", -1);
+                        int legacyOffset = page.optInt("offset", 0) + pageProducts.length();
+                        while (legacyTotal >= 0 && legacyOffset < legacyTotal) {
+                            URL legacyUrl = new URL(serverUrl + "/products?limit=" + pageSize
+                                + "&offset=" + legacyOffset);
+                            connection = (HttpURLConnection) legacyUrl.openConnection();
+                            connection.setRequestMethod("GET");
+                            connection.setConnectTimeout(10000);
+                            connection.setReadTimeout(20000);
+                            connection.setRequestProperty("Authorization", "Bearer " + token);
+                            connection.setRequestProperty("Accept", "application/json");
+                            int legacyCode = connection.getResponseCode();
+                            if (legacyCode != 200) {
+                                callback.onError("Server returned code: " + legacyCode);
+                                return;
+                            }
+                            String legacyResponse = readAll(connection.getInputStream());
+                            connection.disconnect();
+                            connection = null;
+                            JSONObject legacyPage = new JSONObject(legacyResponse);
+                            if (legacyPage.optLong("business_id", 0L) != remoteBusinessId) {
+                                callback.onError("Business changed during catalog download");
+                                return;
+                            }
+                            JSONArray legacyProducts = legacyPage.optJSONArray("products");
+                            if (legacyProducts == null) {
+                                callback.onError("Invalid legacy catalog page");
+                                return;
+                            }
+                            for (int i = 0; i < legacyProducts.length(); i++) {
+                                allProducts.put(legacyProducts.getJSONObject(i));
+                            }
+                            if (legacyProducts.length() == 0) break;
+                            legacyOffset += legacyProducts.length();
+                            if (legacyOffset > legacyTotal) {
+                                callback.onError("Invalid legacy catalog paging response");
+                                return;
+                            }
                         }
                         break;
                     }
