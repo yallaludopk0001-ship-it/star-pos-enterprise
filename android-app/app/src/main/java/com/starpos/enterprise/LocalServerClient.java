@@ -333,32 +333,76 @@ public class LocalServerClient {
         }
 
         new Thread(() -> {
+            HttpURLConnection connection = null;
             try {
-                URL url = new URL(serverUrl + "/products");
-                HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-                connection.setRequestMethod("GET");
-                connection.setConnectTimeout(10000);
-                connection.setReadTimeout(10000);
                 String token = getLanToken();
                 if (token == null || token.trim().isEmpty()) {
                     callback.onError("Employee LAN session is missing; please sign in again");
-                    connection.disconnect();
                     return;
                 }
-                connection.setRequestProperty("Authorization", "Bearer " + token);
-                connection.setRequestProperty("Accept", "application/json");
 
-                int code = connection.getResponseCode();
-                if (code == 200) {
-                    InputStream in = connection.getInputStream();
-                    String response = readAll(in);
-                    callback.onSuccess(new JSONObject(response));
-                } else {
-                    callback.onError("Server returned code: " + code);
-                }
+                final int pageSize = 500;
+                int offset = 0;
+                int total = -1;
+                long remoteBusinessId = 0;
+                JSONArray allProducts = new JSONArray();
+
+                do {
+                    URL url = new URL(serverUrl + "/products?limit=" + pageSize
+                        + "&offset=" + offset);
+                    connection = (HttpURLConnection) url.openConnection();
+                    connection.setRequestMethod("GET");
+                    connection.setConnectTimeout(10000);
+                    connection.setReadTimeout(20000);
+                    connection.setRequestProperty("Authorization", "Bearer " + token);
+                    connection.setRequestProperty("Accept", "application/json");
+
+                    int code = connection.getResponseCode();
+                    if (code != 200) {
+                        callback.onError("Server returned code: " + code);
+                        return;
+                    }
+
+                    String response = readAll(connection.getInputStream());
+                    JSONObject page = new JSONObject(response);
+                    long pageBusinessId = page.optLong("business_id", 0);
+                    JSONArray pageProducts = page.optJSONArray("products");
+                    if (pageBusinessId <= 0 || pageProducts == null) {
+                        callback.onError("Invalid product catalog response");
+                        return;
+                    }
+                    if (remoteBusinessId == 0) remoteBusinessId = pageBusinessId;
+                    if (remoteBusinessId != pageBusinessId) {
+                        callback.onError("Business changed during catalog download");
+                        return;
+                    }
+
+                    if (total < 0) total = page.optInt("total", -1);
+                    for (int i = 0; i < pageProducts.length(); i++) {
+                        allProducts.put(pageProducts.getJSONObject(i));
+                    }
+                    int received = pageProducts.length();
+                    if (received == 0) break;
+                    offset += received;
+
+                    // Older server versions return the complete catalog without paging metadata.
+                    if (total < 0) break;
+                    if (offset > total) {
+                        callback.onError("Invalid catalog paging response");
+                        return;
+                    }
+                } while (offset < total);
+
+                JSONObject combined = new JSONObject();
+                combined.put("business_id", remoteBusinessId);
+                combined.put("products", allProducts);
+                combined.put("total", allProducts.length());
+                callback.onSuccess(combined);
             } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error getting products", e);
                 callback.onError(e.getMessage());
+            } finally {
+                if (connection != null) connection.disconnect();
             }
         }).start();
     }
