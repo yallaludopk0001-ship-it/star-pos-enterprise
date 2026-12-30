@@ -95,7 +95,8 @@ def _business_dict(connection, business_id):
         return None
     data = dict(row)
     admin = connection.execute(
-        "SELECT id, username, display_name, status, license_id, expiry_date "
+        "SELECT id, username, display_name, status, license_id, expiry_date, "
+        "employee_creation_unlocked "
         "FROM admins WHERE business_id = ? ORDER BY id LIMIT 1",
         (business_id,),
     ).fetchone()
