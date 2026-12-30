@@ -113,7 +113,19 @@ public class LocalServerClient {
         if (saved != null && !saved.isEmpty()) {
             return saved;
         }
+        SharedPreferences lanSession = context.getSharedPreferences(
+            "STAR_POS_LAN_SESSION", Context.MODE_PRIVATE);
+        String loginUrl = lanSession.getString("lan_server_url", null);
+        if (loginUrl != null && !loginUrl.trim().isEmpty()) {
+            return loginUrl.trim();
+        }
         return currentServerUrl;
+    }
+
+    private String getLanToken() {
+        return context.getSharedPreferences(
+            "STAR_POS_LAN_SESSION", Context.MODE_PRIVATE
+        ).getString("lan_token", null);
     }
 
     /**
@@ -195,12 +207,21 @@ public class LocalServerClient {
                 connection.setRequestMethod("POST");
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(10000);
-                connection.setRequestProperty("Content-Type", "application/json; utf-8");
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 connection.setRequestProperty("Accept", "application/json");
+                String token = getLanToken();
+                if (token == null || token.trim().isEmpty()) {
+                    callback.onError("Employee LAN session is missing; please sign in again");
+                    connection.disconnect();
+                    return;
+                }
+                connection.setRequestProperty("Authorization", "Bearer " + token);
                 connection.setDoOutput(true);
 
-                // Send the records
-                String jsonPayload = records.toString();
+                // The server accepts an authenticated envelope, not a bare array.
+                JSONObject envelope = new JSONObject();
+                envelope.put("records", records);
+                String jsonPayload = envelope.toString();
                 try (OutputStream os = connection.getOutputStream()) {
                     os.write(jsonPayload.getBytes(StandardCharsets.UTF_8));
                 }
