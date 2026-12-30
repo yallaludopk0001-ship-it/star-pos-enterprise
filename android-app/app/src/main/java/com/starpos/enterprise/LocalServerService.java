@@ -187,7 +187,12 @@ public class LocalServerService extends Service {
                 return;
             }
             String method = requestParts[0].toUpperCase(Locale.US);
-            String path = requestParts[1];
+            String requestTarget = requestParts[1];
+            int queryStart = requestTarget.indexOf('?');
+            String path = queryStart >= 0
+                ? requestTarget.substring(0, queryStart) : requestTarget;
+            String query = queryStart >= 0
+                ? requestTarget.substring(queryStart + 1) : "";
             int contentLength = 0;
             String authorization = null;
             int headerBytes = requestLine.length();
@@ -295,12 +300,22 @@ public class LocalServerService extends Service {
                     status = 401;
                     response = "{\"error\":\"Unauthorized\"}";
                 } else {
+                    int limit = Math.max(1, Math.min(500, queryInt(query, "limit", 500)));
+                    int pageOffset = Math.max(0, queryInt(query, "offset", 0));
+                    Cursor countCursor = db.rawQuery("SELECT COUNT(*) FROM products", null);
+                    int totalProducts;
+                    try {
+                        totalProducts = countCursor.moveToFirst() ? countCursor.getInt(0) : 0;
+                    } finally {
+                        countCursor.close();
+                    }
                     JSONArray products = new JSONArray();
                     Cursor productCursor = db.rawQuery(
                         "SELECT id, sku, name, sale_price, quantity, min_stock, " +
                         "category, brand, barcode, sales_tax, additional_tax, " +
                         "advance_tax, apply_advance_tax, tax_per_unit, tax_mode " +
-                        "FROM products ORDER BY name COLLATE NOCASE", null);
+                        "FROM products ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?",
+                        new String[]{String.valueOf(limit), String.valueOf(pageOffset)});
                     try {
                         while (productCursor.moveToNext()) {
                             JSONObject product = new JSONObject();
@@ -327,6 +342,11 @@ public class LocalServerService extends Service {
                     JSONObject result = new JSONObject();
                     result.put("business_id", businessId);
                     result.put("products", products);
+                    result.put("total", totalProducts);
+                    result.put("offset", pageOffset);
+                    result.put("limit", limit);
+                    result.put("next_offset", pageOffset + products.length());
+                    result.put("has_more", pageOffset + products.length() < totalProducts);
                     response = result.toString();
                 }
             } else if ("POST".equals(method) && "/sync/push".equals(path)) {
@@ -427,6 +447,18 @@ public class LocalServerService extends Service {
         }
         if (value == -1 && line.size() == 0) return null;
         return line.toString("UTF-8");
+    }
+
+    private int queryInt(String query, String key, int fallback) {
+        if (query == null || query.isEmpty()) return fallback;
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && key.equals(parts[0])) {
+                try { return Integer.parseInt(parts[1]); }
+                catch (NumberFormatException ignored) { return fallback; }
+            }
+        }
+        return fallback;
     }
 
     private void writeHttpResponse(Socket socket, int statusCode, String response)
