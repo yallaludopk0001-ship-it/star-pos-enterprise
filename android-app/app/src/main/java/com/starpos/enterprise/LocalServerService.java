@@ -321,7 +321,7 @@ public class LocalServerService extends Service {
                                         || "purchase".equals(entity) || "stock_adjustment".equals(entity))
                                     || entityId.isEmpty() || payload.length() > 48000
                                     || !("CREATE".equals(operation) || "UPDATE".equals(operation)
-                                        || "DELETE".equals(operation))) {
+                                        || "DELETE".equals(operation) || "UPSERT".equals(operation))) {
                                     rejected++;
                                     continue;
                                 }
