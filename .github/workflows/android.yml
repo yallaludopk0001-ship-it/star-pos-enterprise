@@ -33,38 +33,51 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Prepare Signing Key
+      - name: Prepare Release Signing Key
+        if: ${{ secrets.STARPOS_KEYSTORE_BASE64 != '' && secrets.STARPOS_KEYSTORE_PASSWORD != '' }}
         working-directory: android-app
         env:
           STARPOS_KEYSTORE_BASE64: ${{ secrets.STARPOS_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p app
           printf '%s' "$STARPOS_KEYSTORE_BASE64" | base64 --decode > app/starpos-release.jks
           test -s app/starpos-release.jks
 
       - name: Verify Release Key
+        if: ${{ secrets.STARPOS_KEYSTORE_BASE64 != '' && secrets.STARPOS_KEYSTORE_PASSWORD != '' }}
         working-directory: android-app
         env:
           STARPOS_KEYSTORE_PASSWORD: ${{ secrets.STARPOS_KEYSTORE_PASSWORD }}
         run: |
           keytool -list -keystore app/starpos-release.jks -alias starpos -storepass "$STARPOS_KEYSTORE_PASSWORD" >/dev/null
 
-      - name: Compile all Android variants
+      - name: Build signed release APKs
+        if: ${{ secrets.STARPOS_KEYSTORE_BASE64 != '' && secrets.STARPOS_KEYSTORE_PASSWORD != '' }}
         working-directory: android-app
         run: gradle :app:assembleSuperadminRelease :app:assembleBusinessRelease :app:assembleEmployeeRelease --stacktrace
 
+      - name: Build installable debug APKs when release signing is not configured
+        if: ${{ secrets.STARPOS_KEYSTORE_BASE64 == '' || secrets.STARPOS_KEYSTORE_PASSWORD == '' }}
+        working-directory: android-app
+        run: gradle :app:assembleSuperadminDebug :app:assembleBusinessDebug :app:assembleEmployeeDebug --stacktrace
+
       - name: Verify APK outputs
         run: |
+          if [ -s android-app/app/starpos-release.jks ]; then
+            test -f android-app/app/build/outputs/apk/superadmin/release/app-superadmin-release.apk
+            test -f android-app/app/build/outputs/apk/business/release/app-business-release.apk
+            test -f android-app/app/build/outputs/apk/employee/release/app-employee-release.apk
+          else
+            test -f android-app/app/build/outputs/apk/superadmin/debug/app-superadmin-debug.apk
+            test -f android-app/app/build/outputs/apk/business/debug/app-business-debug.apk
+            test -f android-app/app/build/outputs/apk/employee/debug/app-employee-debug.apk
+          fi
           find android-app/app/build/outputs/apk -type f -name '*.apk' -print
-          test -f android-app/app/build/outputs/apk/superadmin/release/app-superadmin-release.apk
-          test -f android-app/app/build/outputs/apk/business/release/app-business-release.apk
-          test -f android-app/app/build/outputs/apk/employee/release/app-employee-release.apk
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: STAR-POS-RELEASE-APK
+          name: STAR-POS-APK
           path: |
-            android-app/app/build/outputs/apk/superadmin/release/*.apk
-            android-app/app/build/outputs/apk/business/release/*.apk
-            android-app/app/build/outputs/apk/employee/release/*.apk
+            android-app/app/build/outputs/apk/superadmin/**/*.apk
+            android-app/app/build/outputs/apk/business/**/*.apk
+            android-app/app/build/outputs/apk/employee/**/*.apk
