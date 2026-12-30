@@ -157,13 +157,13 @@ public class LocalServerService extends Service {
             InputStream raw = new BufferedInputStream(socket.getInputStream());
             String requestLine = readHttpLine(raw, 2048);
             if (requestLine == null || requestLine.isEmpty()) {
-                writeHttpResponse(socket, 400, "{\\"error\\":\\"Bad request\\"}");
+                writeHttpResponse(socket, 400, "{\"error\":\"Bad request\"}");
                 return;
             }
 
             String[] requestParts = requestLine.split(" ");
             if (requestParts.length != 3) {
-                writeHttpResponse(socket, 400, "{\\"error\\":\\"Bad request\\"}");
+                writeHttpResponse(socket, 400, "{\"error\":\"Bad request\"}");
                 return;
             }
             String method = requestParts[0].toUpperCase(Locale.US);
@@ -176,7 +176,7 @@ public class LocalServerService extends Service {
                 if (line == null) throw new IOException("Incomplete HTTP headers");
                 headerBytes += line.length();
                 if (headerBytes > 16384) {
-                    writeHttpResponse(socket, 431, "{\\"error\\":\\"Headers too large\\"}");
+                    writeHttpResponse(socket, 431, "{\"error\":\"Headers too large\"}");
                     return;
                 }
                 if (line.isEmpty()) break;
@@ -187,18 +187,18 @@ public class LocalServerService extends Service {
                 if ("content-length".equals(name)) {
                     try { contentLength = Integer.parseInt(value); }
                     catch (NumberFormatException e) {
-                        writeHttpResponse(socket, 400, "{\\"error\\":\\"Invalid content length\\"}");
+                        writeHttpResponse(socket, 400, "{\"error\":\"Invalid content length\"}");
                         return;
                     }
                 } else if ("authorization".equals(name)) {
                     authorization = value;
                 } else if ("transfer-encoding".equals(name)) {
-                    writeHttpResponse(socket, 400, "{\\"error\\":\\"Transfer encoding is not supported\\"}");
+                    writeHttpResponse(socket, 400, "{\"error\":\"Transfer encoding is not supported\"}");
                     return;
                 }
             }
             if (contentLength < 0 || contentLength > 65536) {
-                writeHttpResponse(socket, 413, "{\\"error\\":\\"Request body too large\\"}");
+                writeHttpResponse(socket, 413, "{\"error\":\"Request body too large\"}");
                 return;
             }
             byte[] bodyBytes = new byte[contentLength];
@@ -213,10 +213,10 @@ public class LocalServerService extends Service {
             int status = 200;
 
             if ("GET".equals(method) && "/ping".equals(path)) {
-                response = "{\\"status\\":\\"ok\\",\\"message\\":\\"Admin server running\\"}";
+                response = "{\"status\":\"ok\",\"message\":\"Admin server running\"}";
             } else if ("GET".equals(method) && "/status".equals(path)) {
                 response = String.format(Locale.US,
-                    "{\\"status\\":\\"running\\",\\"business_id\\":%d}", businessId);
+                    "{\"status\":\"running\",\"business_id\":%d}", businessId);
             } else if ("POST".equals(method) && "/lan/auth/login".equals(path)) {
                 JSONObject input = new JSONObject(body);
                 String username = input.optString("username", "");
@@ -231,7 +231,7 @@ public class LocalServerService extends Service {
                         db, username, password, remoteDeviceId, businessId);
                     if (!login.success) {
                         status = 401;
-                        response = "{\\"error\\":\\"Invalid employee credentials\\"}";
+                        response = "{\"error\":\"Invalid employee credentials\"}";
                     } else {
                         SessionManager.Session session = SessionManager.create(
                             db, SessionManager.PRINCIPAL_EMPLOYEE,
@@ -259,25 +259,25 @@ public class LocalServerService extends Service {
                     || !SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)
                     || session.businessId != businessId) {
                     status = 401;
-                    response = "{\\"error\\":\\"Unauthorized\\"}";
+                    response = "{\"error\":\"Unauthorized\"}";
                 } else {
-                    response = "{\\"status\\":\\"authenticated\\"}";
+                    response = "{\"status\":\"authenticated\"}";
                 }
             } else if ("POST".equals(method) && path.startsWith("/sync/")) {
                 status = 501;
-                response = "{\\"error\\":\\"LAN data sync is not implemented yet\\"}";
+                response = "{\"error\":\"LAN data sync is not implemented yet\"}";
             } else {
                 status = 404;
-                response = "{\\"error\\":\\"Endpoint not found\\"}";
+                response = "{\"error\":\"Endpoint not found\"}";
             }
             writeHttpResponse(socket, status, response);
         } catch (org.json.JSONException e) {
             Log.w(TAG, "Malformed JSON request", e);
-            try { writeHttpResponse(clientSocket, 400, "{\\"error\\":\\"Malformed JSON\\"}"); }
+            try { writeHttpResponse(clientSocket, 400, "{\"error\":\"Malformed JSON\"}"); }
             catch (IOException ignored) { }
         } catch (Exception e) {
             Log.e(TAG, "Error handling client connection", e);
-            try { writeHttpResponse(clientSocket, 500, "{\\"error\\":\\"Internal server error\\"}"); }
+            try { writeHttpResponse(clientSocket, 500, "{\"error\":\"Internal server error\"}"); }
             catch (IOException ignored) { }
         } finally {
             if (helper != null) helper.close();
@@ -288,8 +288,8 @@ public class LocalServerService extends Service {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
         int value;
         while ((value = input.read()) != -1) {
-            if (value == '\\n') break;
-            if (value != '\\r') line.write(value);
+            if (value == '\n') break;
+            if (value != '\r') line.write(value);
             if (line.size() > maxBytes) throw new IOException("HTTP line too long");
         }
         if (value == -1 && line.size() == 0) return null;
@@ -306,11 +306,11 @@ public class LocalServerService extends Service {
             : statusCode == 413 ? "Payload Too Large"
             : statusCode == 431 ? "Request Header Fields Too Large"
             : statusCode == 501 ? "Not Implemented" : "Internal Server Error";
-        String headers = "HTTP/1.1 " + statusCode + " " + reason + "\\r\\n"
-            + "Content-Type: application/json; charset=utf-8\\r\\n"
-            + "Content-Length: " + bytes.length + "\\r\\n"
-            + "Connection: close\\r\\n"
-            + "Cache-Control: no-store\\r\\n\\r\\n";
+        String headers = "HTTP/1.1 " + statusCode + " " + reason + "\r\n"
+            + "Content-Type: application/json; charset=utf-8\r\n"
+            + "Content-Length: " + bytes.length + "\r\n"
+            + "Connection: close\r\n"
+            + "Cache-Control: no-store\r\n\r\n";
         socket.getOutputStream().write(headers.getBytes(StandardCharsets.US_ASCII));
         socket.getOutputStream().write(bytes);
         socket.getOutputStream().flush();
