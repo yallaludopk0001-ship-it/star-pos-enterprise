@@ -35,6 +35,7 @@ public class SyncActivity extends Activity {
     private TextView outboxView;
 
     private boolean busy;
+    private boolean syncNowRequested;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -261,7 +262,13 @@ public class SyncActivity extends Activity {
         final SyncManager.OutboxBatch batch = SyncManager.nextBatch(db(), 100);
 
         if (batch.ids.isEmpty()) {
-            setStatus("Nothing to push");
+            if (syncNowRequested) {
+                syncNowRequested = false;
+                setStatus("No pending changes. Pulling server updates...");
+                pull();
+            } else {
+                setStatus("Nothing to push");
+            }
             return;
         }
 
@@ -278,10 +285,16 @@ public class SyncActivity extends Activity {
                     SyncManager.markSynced(db(), batch.ids);
                     SyncManager.setLastSync(db(), ActivityLogger.now());
                     setStatus("Pushed " + batch.ids.size() + " change(s)");
+                    refreshStatus();
+                    if (syncNowRequested) {
+                        syncNowRequested = false;
+                        pull();
+                    }
                 } else {
+                    syncNowRequested = false;
                     setStatus("Push failed: " + result.message);
+                    refreshStatus();
                 }
-                refreshStatus();
             });
         }).start();
     }
@@ -319,7 +332,8 @@ public class SyncActivity extends Activity {
                     SyncManager.setLastSync(db(),
                         result.data.optString("server_time",
                             ActivityLogger.now()));
-                    setStatus("Pulled " + stored + " record(s) from server");
+                    setStatus("Sync completed. Pushed changes and pulled " +
+                        stored + " server record(s).");
                 } else {
                     setStatus("Pull failed: " + result.message);
                 }
@@ -329,8 +343,12 @@ public class SyncActivity extends Activity {
     }
 
     private void syncNow() {
+        if (busy) {
+            setStatus("Please wait, operation running...");
+            return;
+        }
+        syncNowRequested = true;
         push();
-        pull();
     }
 
     @Override
