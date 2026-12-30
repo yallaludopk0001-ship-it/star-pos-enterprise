@@ -43,6 +43,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".SecretSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".EmployeeActivity"
             android:exported="false" />
 
