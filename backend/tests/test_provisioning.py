@@ -375,6 +375,15 @@ def test_two_business_isolation(env):
     tok1 = login_business(client, "adminone", "admin123", "dev-1").json()["token"]
     tok2 = login_business(client, "admintwo", "admin123", "dev-2").json()["token"]
 
+    # Unlock only Alpha's employee creation; the foreign-role check must then
+    # reach role/business validation rather than fail at the security gate.
+    unlocked = client.put(
+        "/api/superadmin/admins/%d/employee-creation" % one["id"],
+        headers=auth(env["super_token"]),
+        json={"status": "UNLOCKED"},
+    )
+    assert unlocked.status_code == 200, unlocked.text
+
     branch1 = client.post(
         "/api/business/branches",
         headers=auth(tok1),
@@ -579,8 +588,14 @@ def test_logout_and_failed_requests_do_not_destroy_data(env):
 
 def test_employee_lifecycle_business_scoped(env):
     client = env["client"]
-    provision(client, env["super_token"], "bizadmin1", "Shop One")
+    admin = provision(client, env["super_token"], "bizadmin1", "Shop One")
     tok = login_business(client, "bizadmin1", "admin123", "dev-e").json()["token"]
+    unlocked = client.put(
+        "/api/superadmin/admins/%d/employee-creation" % admin["id"],
+        headers=auth(env["super_token"]),
+        json={"status": "UNLOCKED"},
+    )
+    assert unlocked.status_code == 200, unlocked.text
     roles = client.get("/api/business/roles", headers=auth(tok)).json()
     cashier = next(r for r in roles if r["name"] == "Cashier")
 
