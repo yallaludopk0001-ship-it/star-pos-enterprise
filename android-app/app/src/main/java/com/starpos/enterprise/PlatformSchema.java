@@ -262,7 +262,6 @@ public class PlatformSchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_synced ON sync_outbox(synced)");
-        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_event_uuid ON sync_outbox(event_uuid) WHERE event_uuid IS NOT NULL");
     }
 
     /**
