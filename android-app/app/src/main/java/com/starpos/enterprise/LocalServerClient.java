@@ -364,6 +364,8 @@ public class LocalServerClient {
                     }
 
                     String response = readAll(connection.getInputStream());
+                    connection.disconnect();
+                    connection = null;
                     JSONObject page = new JSONObject(response);
                     long pageBusinessId = page.optLong("business_id", 0);
                     JSONArray pageProducts = page.optJSONArray("products");
