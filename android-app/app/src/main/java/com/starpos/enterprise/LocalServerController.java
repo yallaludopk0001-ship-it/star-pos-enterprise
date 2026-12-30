@@ -51,7 +51,24 @@ public class LocalServerController {
         } else {
             context.startService(serviceIntent);
         }
-        return LocalServerService.isLocalServerRunning(context);
+
+        // Service startup and socket binding happen on a background thread.
+        // Wait briefly for the actual bind result instead of checking the
+        // volatile flag immediately after startService().
+        long deadline = android.os.SystemClock.elapsedRealtime() + 3000L;
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            if (LocalServerService.isLocalServerRunning(context)) {
+                return true;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        Log.w(TAG, "Local server did not become ready within 3 seconds");
+        return false;
     }
 
     public static boolean stop(Context context) {
