@@ -234,22 +234,19 @@ public class LocalServerService extends Service {
             }
 
             // Send HTTP response
-            String httpResponse = "";
-            if (response != null) {
-                httpResponse = protocol + " 200 OK\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: " + response.getBytes().length + "\r\n" +
-                    "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
-                    "Pragma: no-cache\r\n" +
-                    "Expires: 0\r\n" +
-                    "\r\n" + response;
-            } else {
-                httpResponse = protocol + " 404 Not Found\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: " + response.getBytes().length + "\r\n" +
-                    "\r\n" + response;
-            }
-
+            String reason = statusCode == 200 ? "OK"
+                : statusCode == 404 ? "Not Found"
+                : statusCode == 501 ? "Not Implemented" : "Error";
+            if (response == null) response = "{\\"error\\":\\"Empty response\\"}";
+            byte[] responseBytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            String httpResponse = protocol + " " + statusCode + " " + reason + "\\r\\n" +
+                "Content-Type: application/json; charset=utf-8\\r\\n" +
+                "Content-Length: " + responseBytes.length + "\\r\\n" +
+                "Connection: close\\r\\n" +
+                "Cache-Control: no-cache, no-store, must-revalidate\\r\\n" +
+                "Pragma: no-cache\\r\\n" +
+                "Expires: 0\\r\\n" +
+                "\\r\\n" + response;
             out.print(httpResponse);
             out.flush();
 
