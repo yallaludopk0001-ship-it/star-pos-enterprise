@@ -11,6 +11,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Offline-first synchronization: POS operations are written to a local
@@ -125,6 +126,7 @@ public final class SyncManager {
                 ? "{}" : payload.toString());
             values.put("created_at", ActivityLogger.now());
             values.put("synced", 0);
+            values.put("event_uuid", UUID.randomUUID().toString());
 
             db.insert("sync_outbox", null, values);
 
