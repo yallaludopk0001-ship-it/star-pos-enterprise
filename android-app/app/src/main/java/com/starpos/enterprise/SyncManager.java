@@ -204,6 +204,39 @@ public final class SyncManager {
             payload.put("total", total);
             payload.put("paid_amount", paid);
             payload.put("due_amount", due);
+
+            Cursor saleCursor = db.rawQuery(
+                "SELECT created_at FROM sales WHERE id = ? LIMIT 1",
+                new String[]{String.valueOf(saleId)});
+            try {
+                if (saleCursor.moveToFirst()) {
+                    payload.put("created_at", saleCursor.getString(0));
+                }
+            } finally {
+                saleCursor.close();
+            }
+
+            JSONArray saleItems = new JSONArray();
+            Cursor itemCursor = db.rawQuery(
+                "SELECT sku, name, quantity, sale_price, purchase_price, line_total, profit " +
+                "FROM sale_items WHERE sale_id = ? ORDER BY id ASC",
+                new String[]{String.valueOf(saleId)});
+            try {
+                while (itemCursor.moveToNext()) {
+                    JSONObject line = new JSONObject();
+                    line.put("sku", itemCursor.getString(0));
+                    line.put("name", itemCursor.getString(1));
+                    line.put("quantity", itemCursor.getDouble(2));
+                    line.put("sale_price", itemCursor.getDouble(3));
+                    line.put("purchase_price", itemCursor.getDouble(4));
+                    line.put("line_total", itemCursor.getDouble(5));
+                    line.put("profit", itemCursor.getDouble(6));
+                    saleItems.put(line);
+                }
+            } finally {
+                itemCursor.close();
+            }
+            payload.put("items", saleItems);
             enqueue(db, "sale", saleId, "UPSERT", payload);
         } catch (Exception ignored) {
         }
