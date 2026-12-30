@@ -563,6 +563,9 @@ public class PlatformLoginActivity extends Activity {
                             toast("Session could not be created");
                             return;
                         }
+                        if ("business".equals(appType)) {
+                            SyncScheduler.scheduleBusinessSync(this);
+                        }
                         openPanel(session);
                     } catch (Exception e) {
                         toast("Could not initialize business data: "
