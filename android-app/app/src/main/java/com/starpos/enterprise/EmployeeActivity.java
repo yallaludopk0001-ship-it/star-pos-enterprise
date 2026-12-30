@@ -105,7 +105,7 @@ public class EmployeeActivity extends Activity {
         add.setTypeface(null, Typeface.BOLD);
         add.setTextColor(Color.WHITE);
         add.setBackgroundColor(COLOR_NAV);
-        add.setOnClickListener(v -> showCreateDialog());
+        add.setOnClickListener(v -> checkEmployeeCreationPermission());
         root.addView(add);
 
         listContainer = new LinearLayout(this);
@@ -219,6 +219,29 @@ public class EmployeeActivity extends Activity {
     // =====================================================
     // CREATE
     // =====================================================
+
+    /** Fail closed: the Admin must obtain the current Super Admin setting from the server. */
+    private void checkEmployeeCreationPermission() {
+        toast("Checking Super Admin Secret Settings...");
+        new Thread(() -> {
+            String url = SyncManager.getServerUrl(db());
+            String token = SyncManager.getToken(this);
+            PlatformApiClient.Result result = new PlatformApiClient(this).api(
+                "GET", url, "/api/business/employee-creation", null, token);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!result.success || result.data == null) {
+                    toast("Cannot verify Secret Settings. Connect to server; employee creation is blocked.");
+                    return;
+                }
+                if (!result.data.optBoolean("unlocked", false)) {
+                    toast("Employee ID creation is locked by Super Admin.");
+                    return;
+                }
+                showCreateDialog();
+            });
+        }).start();
+    }
 
     private void showCreateDialog() {
         LinearLayout form = dialogForm();
