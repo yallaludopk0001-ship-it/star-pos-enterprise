@@ -204,6 +204,15 @@ def test_06_employees_and_roles():
 
     cashier = next(r for r in roles if r["name"] == "Cashier")
 
+    # Employee creation is intentionally locked until Super Admin unlocks it.
+    unlocked = client.put(
+        "/api/superadmin/admins/%d/employee-creation" % state["admin1_id"],
+        headers=auth(state["super_token"]),
+        json={"status": "UNLOCKED"},
+    )
+    assert unlocked.status_code == 200, unlocked.text
+    assert unlocked.json()["unlocked"] is True
+
     employee = client.post(
         "/api/business/users",
         headers=auth(state["admin1_token"]),
