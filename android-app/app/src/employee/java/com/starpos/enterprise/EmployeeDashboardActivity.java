@@ -15,6 +15,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
 import java.util.Locale;
 
 /**
@@ -33,6 +36,7 @@ public class EmployeeDashboardActivity extends Activity {
     private SessionManager.Session session;
     private LinearLayout root;
     private long businessId;
+    private boolean reviewPullInProgress = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,6 +69,95 @@ public class EmployeeDashboardActivity extends Activity {
         render();
         refreshLanCatalog();
         pushPendingLanEvents();
+    }
+
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (session != null
+            && SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)) {
+            refreshLanReviewReceipts();
+        }
+    }
+
+    /**
+     * Fetch Business Admin decisions for this employee's own LAN events.
+     * Seen event IDs are persisted locally so the same receipt is not shown
+     * repeatedly. The endpoint returns only reviewed receipts for this
+     * employee, device and business; no other employee data is exposed.
+     */
+    private void refreshLanReviewReceipts() {
+        if (reviewPullInProgress) return;
+        String lanToken = getSharedPreferences(
+            "STAR_POS_LAN_SESSION", MODE_PRIVATE
+        ).getString("lan_token", null);
+        if (lanToken == null || lanToken.trim().isEmpty()) return;
+
+        reviewPullInProgress = true;
+        new LocalServerClient(this).syncPull(0L,
+            new LocalServerClient.SyncPullCallback() {
+                @Override
+                public void onSuccess(org.json.JSONObject data) {
+                    reviewPullInProgress = false;
+                    if (data.optLong("business_id", 0L) != businessId) return;
+                    org.json.JSONArray receipts = data.optJSONArray("receipts");
+                    if (receipts == null || receipts.length() == 0) return;
+
+                    android.content.SharedPreferences prefs = getSharedPreferences(
+                        "STAR_POS_LAN_SESSION", MODE_PRIVATE
+                    );
+                    Set<String> seen = new HashSet<>(prefs.getStringSet(
+                        "seen_review_receipts", new HashSet<>()
+                    ));
+                    StringBuilder message = new StringBuilder();
+                    for (int i = 0; i < receipts.length(); i++) {
+                        org.json.JSONObject receipt = receipts.optJSONObject(i);
+                        if (receipt == null) continue;
+                        String eventId = receipt.optString("event_id", "");
+                        if (eventId.isEmpty() || !seen.add(eventId)) continue;
+
+                        String status = receipt.optString("status", "REVIEWED");
+                        message.append("APPLIED".equals(status)
+                            ? "Approved and applied" : "Rejected")
+                            .append(" · Event ")
+                            .append(eventId.length() > 8
+                                ? eventId.substring(0, 8) : eventId);
+                        String note = receipt.optString("review_note", "");
+                        if (!note.isEmpty()) message.append("\\n").append(note);
+                        message.append("\\n\\n");
+                    }
+
+                    if (seen.size() > 1000) {
+                        Iterator<String> iterator = seen.iterator();
+                        while (seen.size() > 800 && iterator.hasNext()) {
+                            iterator.next();
+                            iterator.remove();
+                        }
+                    }
+                    prefs.edit().putStringSet("seen_review_receipts", seen).apply();
+
+                    if (message.length() > 0) {
+                        String summary = message.toString().trim();
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed()) {
+                                new AlertDialog.Builder(EmployeeDashboardActivity.this)
+                                    .setTitle("BUSINESS ADMIN REVIEW")
+                                    .setMessage(summary)
+                                    .setPositiveButton("OK", null)
+                                    .show();
+                            }
+                        });
+                    }
+                }
+
+                @Override
+                public void onError(String error) {
+                    reviewPullInProgress = false;
+                    android.util.Log.i("EmployeeDashboard",
+                        "LAN review receipts unavailable: " + error);
+                }
+            });
     }
 
 
