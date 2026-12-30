@@ -204,6 +204,7 @@ public class EmployeeLoginActivity extends Activity {
                         if (session != null
                             && SessionManager.PRINCIPAL_EMPLOYEE.equals(
                                 session.principalType)) {
+                            SyncScheduler.scheduleEmployeeSync(this);
                             Intent intent = new Intent(
                                 this, EmployeeDashboardActivity.class
                             );
