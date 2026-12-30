@@ -21,7 +21,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 14;
+    private static final int DB_VERSION = 15;
 
     private final Context appContext;
 
@@ -1085,6 +1085,86 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         } catch (Exception e) {
             Log.e(TAG, "LAN sale apply failed", e);
             return "Could not apply sale: " + e.getMessage();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /** Applies one reviewed stock delta once, preserving current Business stock. */
+    public synchronized String applyLanStockAdjustmentEvent(
+        String eventUuid,
+        JSONObject payload
+    ) {
+        if (eventUuid == null || eventUuid.trim().isEmpty() || payload == null) {
+            return "Invalid stock event";
+        }
+        String sku = payload.optString("sku", "").trim();
+        String reason = payload.optString("reason", "Employee LAN adjustment").trim();
+        double delta = payload.optDouble("delta", Double.NaN);
+        if (sku.isEmpty() || reason.isEmpty() || Double.isNaN(delta)
+            || Double.isInfinite(delta) || Math.abs(delta) < 0.000001) {
+            return "Invalid stock adjustment values";
+        }
+
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Cursor duplicate = db.rawQuery(
+                "SELECT id FROM stock_movements WHERE source_event_id = ? LIMIT 1",
+                new String[]{eventUuid});
+            try {
+                if (duplicate.moveToFirst()) return "DUPLICATE";
+            } finally {
+                duplicate.close();
+            }
+
+            Cursor product = db.rawQuery(
+                "SELECT id, name, quantity FROM products WHERE sku = ? LIMIT 1",
+                new String[]{sku});
+            long productId;
+            String name;
+            double before;
+            try {
+                if (!product.moveToFirst()) return "Product not found: " + sku;
+                productId = product.getLong(0);
+                name = product.getString(1);
+                before = product.getDouble(2);
+            } finally {
+                product.close();
+            }
+
+            double after = before + delta;
+            if (Double.isNaN(after) || Double.isInfinite(after) || after < -0.000001) {
+                return "Business stock would become negative for " + sku;
+            }
+            ContentValues stock = new ContentValues();
+            stock.put("quantity", Math.max(0, after));
+            int updated = db.update("products", stock,
+                "id = ? AND quantity = ?",
+                new String[]{String.valueOf(productId), String.valueOf(before)});
+            if (updated != 1) return "Stock changed; refresh and review again";
+
+            WarehouseManager.adjustDefaultForDelta(db, productId, delta);
+            ContentValues movement = new ContentValues();
+            movement.put("product_id", productId);
+            movement.put("sku", sku);
+            movement.put("product_name", name);
+            movement.put("movement_type", "ADJUSTMENT");
+            movement.put("quantity_change", delta);
+            movement.put("stock_before", before);
+            movement.put("stock_after", Math.max(0, after));
+            movement.put("reference_no", "LAN-" + eventUuid);
+            movement.put("reason", reason);
+            movement.put("note", "Reviewed Employee LAN stock adjustment");
+            movement.put("created_at", getCurrentDate());
+            movement.put("source_event_id", eventUuid);
+            db.insertOrThrow("stock_movements", null, movement);
+
+            db.setTransactionSuccessful();
+            return null;
+        } catch (Exception e) {
+            Log.e(TAG, "LAN stock adjustment apply failed", e);
+            return "Could not apply stock adjustment: " + e.getMessage();
         } finally {
             db.endTransaction();
         }
