@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.Cursor;
 import android.content.ContentValues;
 
 import org.json.JSONObject;
@@ -281,6 +282,52 @@ public class LocalServerService extends Service {
                     response = "{\"error\":\"Unauthorized\"}";
                 } else {
                     response = "{\"status\":\"authenticated\"}";
+                }
+            } else if ("GET".equals(method) && "/products".equals(path)) {
+                String token = authorization != null && authorization.startsWith("Bearer ")
+                    ? authorization.substring(7).trim() : "";
+                helper = new ProductDatabaseHelper(getApplicationContext());
+                SQLiteDatabase db = helper.getReadableDatabase();
+                SessionManager.Session session = SessionManager.validate(db, token);
+                if (session == null
+                    || !SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)
+                    || session.businessId != businessId) {
+                    status = 401;
+                    response = "{\"error\":\"Unauthorized\"}";
+                } else {
+                    JSONArray products = new JSONArray();
+                    Cursor productCursor = db.rawQuery(
+                        "SELECT id, sku, name, sale_price, quantity, min_stock, " +
+                        "category, brand, barcode, sales_tax, additional_tax, " +
+                        "advance_tax, apply_advance_tax, tax_per_unit, tax_mode " +
+                        "FROM products ORDER BY name COLLATE NOCASE", null);
+                    try {
+                        while (productCursor.moveToNext()) {
+                            JSONObject product = new JSONObject();
+                            product.put("id", productCursor.getLong(0));
+                            product.put("sku", productCursor.getString(1));
+                            product.put("name", productCursor.getString(2));
+                            product.put("sale_price", productCursor.getDouble(3));
+                            product.put("quantity", productCursor.getDouble(4));
+                            product.put("min_stock", productCursor.getDouble(5));
+                            product.put("category", productCursor.getString(6));
+                            product.put("brand", productCursor.getString(7));
+                            product.put("barcode", productCursor.getString(8));
+                            product.put("sales_tax", productCursor.getDouble(9));
+                            product.put("additional_tax", productCursor.getDouble(10));
+                            product.put("advance_tax", productCursor.getDouble(11));
+                            product.put("apply_advance_tax", productCursor.getInt(12));
+                            product.put("tax_per_unit", productCursor.getDouble(13));
+                            product.put("tax_mode", productCursor.getString(14));
+                            products.put(product);
+                        }
+                    } finally {
+                        productCursor.close();
+                    }
+                    JSONObject result = new JSONObject();
+                    result.put("business_id", businessId);
+                    result.put("products", products);
+                    response = result.toString();
                 }
             } else if ("POST".equals(method) && "/sync/push".equals(path)) {
                 String token = authorization != null && authorization.startsWith("Bearer ")
