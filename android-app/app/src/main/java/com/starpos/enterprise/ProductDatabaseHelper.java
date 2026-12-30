@@ -1000,17 +1000,20 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 String sku = line.optString("sku", "").trim();
                 double quantity = line.optDouble("quantity", 0);
                 double salePrice = line.optDouble("sale_price", -1);
-                double purchasePrice = line.optDouble("purchase_price", 0);
                 double lineTotal = line.optDouble("line_total", -1);
                 if (sku.isEmpty() || quantity <= 0 || salePrice < 0
-                    || purchasePrice < 0 || lineTotal < 0
+                    || lineTotal < 0
                     || Double.isNaN(quantity) || Double.isInfinite(quantity)
-                    || Double.isNaN(lineTotal) || Double.isInfinite(lineTotal)) {
-                    return "Invalid sale item values";
+                    || Double.isNaN(salePrice) || Double.isInfinite(salePrice)
+                    || Double.isNaN(lineTotal) || Double.isInfinite(lineTotal)
+                    || Math.abs(lineTotal - (quantity * salePrice)) > 0.02) {
+                    return "Invalid sale item values or line total";
                 }
 
+                // Purchase cost and product identity come from the Business
+                // database, never from the untrusted Employee payload.
                 Cursor product = db.rawQuery(
-                    "SELECT id, name, quantity FROM products WHERE sku = ? LIMIT 1",
+                    "SELECT id, name, quantity, purchase_price FROM products WHERE sku = ? LIMIT 1",
                     new String[]{sku});
                 PreparedLanLine preparedLine = new PreparedLanLine();
                 try {
@@ -1018,6 +1021,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     preparedLine.productId = product.getLong(0);
                     preparedLine.name = product.getString(1);
                     preparedLine.stockBefore = product.getDouble(2);
+                    preparedLine.purchasePrice = product.getDouble(3);
                 } finally {
                     product.close();
                 }
@@ -1027,7 +1031,6 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                 preparedLine.sku = sku;
                 preparedLine.quantity = quantity;
                 preparedLine.salePrice = salePrice;
-                preparedLine.purchasePrice = purchasePrice;
                 preparedLine.lineTotal = lineTotal;
                 preparedLine.profit = (salePrice - purchasePrice) * quantity;
                 calculatedTotal += lineTotal;
