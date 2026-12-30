@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS admins (
     -- The server always assigns BUSINESS_ADMIN + app_type business.
     role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN',
     app_type TEXT NOT NULL DEFAULT 'business',
+    employee_creation_unlocked INTEGER NOT NULL DEFAULT 0,
     business_id INTEGER,
     license_id INTEGER,
     expiry_date TEXT,
