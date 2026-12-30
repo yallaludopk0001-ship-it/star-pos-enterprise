@@ -273,6 +273,11 @@ public class PlatformSchema {
     private static void addBusinessColumns(SQLiteDatabase db) {
         addColumnIfMissing(db, "sync_outbox", "event_uuid", "TEXT");
         addColumnIfMissing(db, "sales", "source_event_id", "TEXT");
+        addColumnIfMissing(db, "stock_movements", "source_event_id", "TEXT");
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_source_event " +
+            "ON stock_movements(source_event_id) WHERE source_event_id IS NOT NULL"
+        );
         db.execSQL(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_source_event " +
             "ON sales(source_event_id) WHERE source_event_id IS NOT NULL"
