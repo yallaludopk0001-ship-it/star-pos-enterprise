@@ -255,7 +255,10 @@ def set_business_status(
 
 
 @router.get("/admins/{admin_id}/employee-creation")
-def get_employee_creation_setting(admin_id: int, connection=Depends(get_db)):
+def get_employee_creation_setting(
+    admin_id: int, principal=Depends(require_super_admin),
+    connection=Depends(get_db),
+):
     row = connection.execute(
         "SELECT id, username, business_id, employee_creation_unlocked FROM admins WHERE id = ?",
         (admin_id,),
