@@ -217,6 +217,14 @@ public class LocalServerClient {
                 connection.setRequestMethod("GET");
                 connection.setConnectTimeout(10000);
                 connection.setReadTimeout(10000);
+                String token = getLanToken();
+                if (token == null || token.trim().isEmpty()) {
+                    callback.onError("Employee LAN session is missing; please sign in again");
+                    connection.disconnect();
+                    return;
+                }
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+                connection.setRequestProperty("Accept", "application/json");
 
                 int code = connection.getResponseCode();
                 if (code == 200) {
