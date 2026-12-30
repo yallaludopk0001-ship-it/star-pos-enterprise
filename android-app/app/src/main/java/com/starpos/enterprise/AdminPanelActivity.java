@@ -66,6 +66,28 @@ public class AdminPanelActivity extends Activity {
         setContentView(scroll);
 
         render();
+
+        // The Business Admin app itself hosts the wireless LAN server.
+        // Start it in the background so the dashboard remains responsive.
+        if (isAdmin() && LocalServerConfig.isServerEnabled(this)) {
+            new Thread(() -> {
+                boolean started = LocalServerController.start(
+                    getApplicationContext()
+                );
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(
+                            this,
+                            started
+                                ? "Wireless Server ready: " +
+                                    LocalServerController.getServerUrl(this)
+                                : "Wireless Server is not ready. Check business activation and server settings.",
+                            Toast.LENGTH_LONG
+                        ).show();
+                    }
+                });
+            }, "StarPosWirelessServerStart").start();
+        }
     }
 
     private SQLiteDatabase db() {
@@ -159,6 +181,11 @@ public class AdminPanelActivity extends Activity {
                 startActivity(new Intent(this, SyncActivity.class)));
         }
 
+        if (isAdmin()) {
+            navButton("WIRELESS SERVER (PHONE HOTSPOT / WI-FI)", v ->
+                showWirelessServer());
+        }
+
         if (isAdmin() || allowed("LICENSE_VIEW")) {
             navButton("LICENSE INFO", v -> showLicenseInfo());
         }
@@ -244,6 +271,56 @@ public class AdminPanelActivity extends Activity {
         );
         lp.setMargins(0, dp(4), 0, dp(4));
         root.addView(b, lp);
+    }
+
+    // =====================================================
+    // BUILT-IN WIRELESS SERVER
+    // =====================================================
+
+    private void showWirelessServer() {
+        boolean running = LocalServerController.isRunning(this);
+        String url = LocalServerController.getServerUrl(this);
+        String message = running
+            ? "Status: RUNNING\\nAddress: " + (url == null ? "Finding address..." : url)
+                + "\\nPort: 8080\\n\\nConnect Employee phones to the same Wi-Fi or this phone's hotspot."
+            : "Status: STOPPED\\n\\nStart the built-in server to let Employee phones connect over the same Wi-Fi or this phone's hotspot. No Termux or separate server app is required.";
+
+        new AlertDialog.Builder(this)
+            .setTitle("STAR POS WIRELESS SERVER")
+            .setMessage(message)
+            .setPositiveButton(running ? "REFRESH" : "START SERVER", (dialog, which) -> {
+                if (running) {
+                    showWirelessServer();
+                    return;
+                }
+                Toast.makeText(this, "Starting Wireless Server...", Toast.LENGTH_SHORT).show();
+                new Thread(() -> {
+                    boolean started = LocalServerController.start(getApplicationContext());
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            Toast.makeText(this,
+                                started ? "Wireless Server started" : "Could not start. Verify license activation.",
+                                Toast.LENGTH_LONG).show();
+                            showWirelessServer();
+                        }
+                    });
+                }, "StarPosWirelessServerControl").start();
+            })
+            .setNegativeButton(running ? "STOP SERVER" : "CLOSE", (dialog, which) -> {
+                if (!running) return;
+                new Thread(() -> {
+                    boolean stopped = LocalServerController.stop(getApplicationContext());
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && !isDestroyed()) {
+                            Toast.makeText(this, stopped ? "Wireless Server stopped" : "Stop request sent",
+                                Toast.LENGTH_SHORT).show();
+                            showWirelessServer();
+                        }
+                    });
+                }, "StarPosWirelessServerStop").start();
+            })
+            .setNeutralButton("CLOSE", null)
+            .show();
     }
 
     // =====================================================
