@@ -33,6 +33,16 @@ def _business_id(principal):
 # MY BUSINESS
 # =====================================================
 
+@router.get("/employee-creation")
+def employee_creation_setting(principal=Depends(require_business), connection=Depends(get_db)):
+    row = connection.execute(
+        "SELECT employee_creation_unlocked FROM admins WHERE id = ? AND business_id = ?",
+        (principal["id"], _business_id(principal)),
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Admin not found")
+    return {"unlocked": bool(row["employee_creation_unlocked"])}
+
 @router.get("/me")
 def me(principal=Depends(require_business), connection=Depends(get_db)):
     business = connection.execute(
