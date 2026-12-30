@@ -10,8 +10,10 @@ import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 import android.database.sqlite.SQLiteDatabase;
+import android.content.ContentValues;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -280,9 +282,76 @@ public class LocalServerService extends Service {
                 } else {
                     response = "{\"status\":\"authenticated\"}";
                 }
-            } else if ("POST".equals(method) && path.startsWith("/sync/")) {
-                status = 501;
-                response = "{\"error\":\"LAN data sync is not implemented yet\"}";
+            } else if ("POST".equals(method) && "/sync/push".equals(path)) {
+                String token = authorization != null && authorization.startsWith("Bearer ")
+                    ? authorization.substring(7).trim() : "";
+                helper = new ProductDatabaseHelper(getApplicationContext());
+                SQLiteDatabase db = helper.getWritableDatabase();
+                SessionManager.Session session = SessionManager.validate(db, token);
+                if (session == null
+                    || !SessionManager.PRINCIPAL_EMPLOYEE.equals(session.principalType)
+                    || session.businessId != businessId) {
+                    status = 401;
+                    response = "{\"error\":\"Unauthorized\"}";
+                } else {
+                    JSONObject input = new JSONObject(body);
+                    JSONArray records = input.optJSONArray("records");
+                    if (records == null || records.length() > 100) {
+                        status = 400;
+                        response = "{\"error\":\"records must be an array of at most 100 events\"}";
+                    } else {
+                        int accepted = 0;
+                        int duplicates = 0;
+                        int rejected = 0;
+                        db.beginTransaction();
+                        try {
+                            for (int i = 0; i < records.length(); i++) {
+                                JSONObject event = records.optJSONObject(i);
+                                if (event == null) { rejected++; continue; }
+                                String eventId = event.optString("event_id", "").trim();
+                                String entity = event.optString("entity", "").trim().toLowerCase(Locale.US);
+                                String operation = event.optString("operation", "").trim().toUpperCase(Locale.US);
+                                String entityId = event.optString("entity_id", "").trim();
+                                Object payloadValue = event.opt("payload");
+                                String payload = payloadValue == null ? "{}"
+                                    : payloadValue instanceof JSONObject ? payloadValue.toString()
+                                    : String.valueOf(payloadValue);
+                                if (!eventId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+                                    || !("product".equals(entity) || "sale".equals(entity)
+                                        || "purchase".equals(entity) || "stock_adjustment".equals(entity))
+                                    || entityId.isEmpty() || payload.length() > 48000
+                                    || !("CREATE".equals(operation) || "UPDATE".equals(operation)
+                                        || "DELETE".equals(operation))) {
+                                    rejected++;
+                                    continue;
+                                }
+                                ContentValues values = new ContentValues();
+                                values.put("event_uuid", eventId.toLowerCase(Locale.US));
+                                values.put("business_id", businessId);
+                                values.put("employee_id", session.principalId);
+                                values.put("device_id", session.deviceId);
+                                values.put("entity", entity);
+                                values.put("entity_id", entityId);
+                                values.put("operation", operation);
+                                values.put("payload", payload);
+                                values.put("received_at", ActivityLogger.now());
+                                values.put("status", "PENDING_REVIEW");
+                                long rowId = db.insertWithOnConflict(
+                                    "lan_sync_inbox", null, values, SQLiteDatabase.CONFLICT_IGNORE);
+                                if (rowId == -1) duplicates++; else accepted++;
+                            }
+                            db.setTransactionSuccessful();
+                        } finally {
+                            db.endTransaction();
+                        }
+                        JSONObject result = new JSONObject();
+                        result.put("accepted", accepted);
+                        result.put("duplicates", duplicates);
+                        result.put("rejected", rejected);
+                        result.put("status", "PENDING_REVIEW");
+                        response = result.toString();
+                    }
+                }
             } else {
                 status = 404;
                 response = "{\"error\":\"Endpoint not found\"}";
