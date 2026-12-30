@@ -63,6 +63,53 @@ public class EmployeeDashboardActivity extends Activity {
         setContentView(scroll);
 
         render();
+        refreshLanCatalog();
+    }
+
+
+    /**
+     * Refresh the local offline product cache from the authenticated Business
+     * Admin phone. If LAN is unavailable, the existing local catalog remains
+     * available and the dashboard continues normally.
+     */
+    private void refreshLanCatalog() {
+        String lanToken = getSharedPreferences(
+            "STAR_POS_LAN_SESSION", MODE_PRIVATE
+        ).getString("lan_token", null);
+        String lanUrl = getSharedPreferences(
+            "STAR_POS_LAN_SESSION", MODE_PRIVATE
+        ).getString("lan_server_url", null);
+        if (lanToken == null || lanToken.trim().isEmpty()
+            || lanUrl == null || lanUrl.trim().isEmpty()) {
+            return;
+        }
+
+        LocalServerClient client = new LocalServerClient(this);
+        client.getProducts(new LocalServerClient.ServerResponseCallback<org.json.JSONObject>() {
+            @Override
+            public void onSuccess(org.json.JSONObject data) {
+                long remoteBusinessId = data.optLong("business_id", 0);
+                org.json.JSONArray products = data.optJSONArray("products");
+                if (remoteBusinessId != businessId || products == null) {
+                    return;
+                }
+                try {
+                    int count = database.applyLanProductCatalog(products);
+                    runOnUiThread(() -> {
+                        if (!isFinishing() && count > 0) {
+                            toast("Product catalog updated: " + count);
+                        }
+                    });
+                } catch (Exception e) {
+                    android.util.Log.e("EmployeeDashboard", "LAN catalog cache failed", e);
+                }
+            }
+
+            @Override
+            public void onError(String error) {
+                android.util.Log.i("EmployeeDashboard", "LAN catalog unavailable: " + error);
+            }
+        });
     }
 
     private SQLiteDatabase db() {
