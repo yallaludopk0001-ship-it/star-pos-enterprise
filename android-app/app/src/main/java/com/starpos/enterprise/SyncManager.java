@@ -310,7 +310,7 @@ public final class SyncManager {
 
         Cursor c = db.rawQuery(
             "SELECT id, entity, entity_id, operation, payload, created_at " +
-            "FROM sync_outbox WHERE lan_synced = 0 ORDER BY id ASC LIMIT ?",
+            "FROM sync_outbox WHERE synced = 0 ORDER BY id ASC LIMIT ?",
             new String[]{String.valueOf(limit <= 0 ? 100 : limit)}
         );
 
