@@ -332,42 +332,108 @@ public class AdminPanelActivity extends Activity {
      * Events are not applied to operational tables automatically.
      */
     private void showLanInbox() {
-        StringBuilder message = new StringBuilder();
+        java.util.ArrayList<Long> ids = new java.util.ArrayList<>();
+        java.util.ArrayList<String> labels = new java.util.ArrayList<>();
         Cursor cursor = db().rawQuery(
-            "SELECT event_uuid, entity, entity_id, operation, employee_id, " +
-            "received_at, status FROM lan_sync_inbox " +
-            "WHERE business_id = ? ORDER BY id DESC LIMIT 40",
+            "SELECT id, entity, entity_id, operation, employee_id, received_at, status " +
+            "FROM lan_sync_inbox WHERE business_id = ? " +
+            "AND status = 'PENDING_REVIEW' ORDER BY id DESC LIMIT 40",
             new String[]{String.valueOf(businessId)}
         );
-        int total = 0;
         try {
             while (cursor.moveToNext()) {
-                total++;
-                message.append("#").append(total).append("  ")
-                    .append(cursor.getString(1)).append(" / ")
-                    .append(cursor.getString(3)).append("\n")
-                    .append("Record: ").append(cursor.getString(2))
-                    .append("  Employee: ").append(cursor.getLong(4)).append("\n")
-                    .append(cursor.getString(5)).append("  [")
-                    .append(cursor.getString(6)).append("]\n")
-                    .append("Event: ").append(cursor.getString(0)).append("\n\n");
+                long id = cursor.getLong(0);
+                ids.add(id);
+                labels.add(cursor.getString(1).toUpperCase(Locale.US) + " / " +
+                    cursor.getString(3) + " / Record " + cursor.getString(2) +
+                    " / Employee " + cursor.getLong(4) + " / " + cursor.getString(5));
             }
         } finally {
             cursor.close();
         }
-        if (total == 0) {
-            message.append("No Employee events have been received yet.");
-        } else {
-            message.insert(0, "Latest " + total +
-                " received events (maximum 40). These are pending review and have not changed stock or sales records.\n\n");
+
+        if (ids.isEmpty()) {
+            new AlertDialog.Builder(this)
+                .setTitle("EMPLOYEE LAN INBOX")
+                .setMessage("No pending Employee events.")
+                .setPositiveButton("REFRESH", (d, w) -> showLanInbox())
+                .setNegativeButton("CLOSE", null)
+                .show();
+            return;
+        }
+        String[] choices = labels.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+            .setTitle("PENDING EMPLOYEE EVENTS (" + ids.size() + ")")
+            .setItems(choices, (dialog, which) -> showLanInboxEvent(ids.get(which)))
+            .setNegativeButton("CLOSE", null)
+            .setNeutralButton("REFRESH", (d, w) -> showLanInbox())
+            .show();
+    }
+
+    private void showLanInboxEvent(long inboxId) {
+        Cursor cursor = db().rawQuery(
+            "SELECT event_uuid, entity, operation, payload, status " +
+            "FROM lan_sync_inbox WHERE id = ? AND business_id = ? LIMIT 1",
+            new String[]{String.valueOf(inboxId), String.valueOf(businessId)}
+        );
+        String eventUuid, entity, operation, payload, status;
+        try {
+            if (!cursor.moveToFirst()) {
+                Toast.makeText(this, "Event not found", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            eventUuid = cursor.getString(0);
+            entity = cursor.getString(1);
+            operation = cursor.getString(2);
+            payload = cursor.getString(3);
+            status = cursor.getString(4);
+        } finally {
+            cursor.close();
         }
 
-        new AlertDialog.Builder(this)
-            .setTitle("EMPLOYEE LAN INBOX")
-            .setMessage(message.toString())
-            .setPositiveButton("REFRESH", (dialog, which) -> showLanInbox())
-            .setNegativeButton("CLOSE", null)
-            .show();
+        String detail = "Type: " + entity + "\nOperation: " + operation +
+            "\nStatus: " + status + "\n\nPayload:\n" + payload;
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+            .setTitle("EMPLOYEE EVENT")
+            .setMessage(detail)
+            .setNegativeButton("BACK", (d, w) -> showLanInbox());
+        if ("sale".equalsIgnoreCase(entity) && "PENDING_REVIEW".equals(status)) {
+            dialog.setPositiveButton("APPLY SALE", (d, w) ->
+                applyLanSaleFromInbox(inboxId, eventUuid, payload));
+        } else {
+            dialog.setPositiveButton("CLOSE", null);
+        }
+        dialog.show();
+    }
+
+    private void applyLanSaleFromInbox(long inboxId, String eventUuid, String payload) {
+        try {
+            org.json.JSONObject sale = new org.json.JSONObject(payload);
+            String result = database.applyLanSaleEvent(eventUuid, sale);
+            if (result == null || "DUPLICATE".equals(result)) {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put("status", "APPLIED");
+                values.put("reviewed_at", String.valueOf(System.currentTimeMillis()));
+                values.put("review_note", "Applied by Business Admin");
+                db().update("lan_sync_inbox", values,
+                    "id = ? AND business_id = ? AND event_uuid = ?",
+                    new String[]{String.valueOf(inboxId), String.valueOf(businessId), eventUuid});
+                Toast.makeText(this,
+                    "Employee sale added to Business records" +
+                    ("DUPLICATE".equals(result) ? " (already applied)" : ""),
+                    Toast.LENGTH_LONG).show();
+                showLanInbox();
+            } else {
+                new AlertDialog.Builder(this)
+                    .setTitle("SALE NOT APPLIED")
+                    .setMessage(result + "\n\nStock and sales records were not changed.")
+                    .setPositiveButton("OK", null)
+                    .show();
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Sale review failed: " + e.getMessage(),
+                Toast.LENGTH_LONG).show();
+        }
     }
 
     // =====================================================
