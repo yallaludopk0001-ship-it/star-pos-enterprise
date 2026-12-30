@@ -240,13 +240,13 @@ public class LocalServerService extends Service {
             if (response == null) response = "{\"error\":\"Empty response\"}";
             byte[] responseBytes = response.getBytes(java.nio.charset.StandardCharsets.UTF_8);
             String httpResponse = protocol + " " + statusCode + " " + reason + "\r\n" +
-                "Content-Type: application/json; charset=utf-8\\r\\n" +
-                "Content-Length: " + responseBytes.length + "\\r\\n" +
-                "Connection: close\\r\\n" +
-                "Cache-Control: no-cache, no-store, must-revalidate\\r\\n" +
-                "Pragma: no-cache\\r\\n" +
-                "Expires: 0\\r\\n" +
-                "\\r\\n" + response;
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: " + responseBytes.length + "\r\n" +
+                "Connection: close\r\n" +
+                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                "Pragma: no-cache\r\n" +
+                "Expires: 0\r\n" +
+                "\r\n" + response;
             out.print(httpResponse);
             out.flush();
 
