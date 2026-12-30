@@ -1080,6 +1080,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
                     line.stockBefore - line.quantity, invoice);
             }
 
+            // Business Admin becomes the upstream source for central SQL sync.
+            SyncManager.enqueueSale(db, saleId, invoice, declaredTotal, paid, due);
             db.setTransactionSuccessful();
             return null;
         } catch (Exception e) {
@@ -1159,6 +1161,8 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             movement.put("created_at", getCurrentDate());
             movement.put("source_event_id", eventUuid);
             db.insertOrThrow("stock_movements", null, movement);
+            // Queue a separate Business-owned event for later central SQL sync.
+            SyncManager.enqueueAdjustment(db, productId, delta, Math.max(0, after), reason);
 
             db.setTransactionSuccessful();
             return null;
