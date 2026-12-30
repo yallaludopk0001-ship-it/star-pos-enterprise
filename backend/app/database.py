@@ -257,6 +257,8 @@ def ensure_migrations(connection):
         connection.execute("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN'")
     if "app_type" not in _columns(connection, "admins"):
         connection.execute("ALTER TABLE admins ADD COLUMN app_type TEXT NOT NULL DEFAULT 'business'")
+    if "employee_creation_unlocked" not in _columns(connection, "admins"):
+        connection.execute("ALTER TABLE admins ADD COLUMN employee_creation_unlocked INTEGER NOT NULL DEFAULT 0")
     connection.execute("UPDATE admins SET role = 'BUSINESS_ADMIN' WHERE role IS NULL OR trim(role) = '' OR role = 'ADMIN'")
     connection.execute("UPDATE admins SET app_type = 'business' WHERE app_type IS NULL OR trim(app_type) = ''")
     if "employee_id" not in _columns(connection, "users"):
@@ -293,7 +295,7 @@ def _ensure_postgres_schema(connection):
     statements = [
         """CREATE TABLE IF NOT EXISTS super_admin (id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, failed_attempts INTEGER DEFAULT 0, locked_until BIGINT DEFAULT 0, created_at TEXT, updated_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS businesses (id BIGSERIAL PRIMARY KEY, business_code TEXT UNIQUE, name TEXT NOT NULL, owner_admin_id BIGINT, address TEXT, city TEXT, phone TEXT, status TEXT DEFAULT 'ACTIVE', created_at TEXT)""",
-        """CREATE TABLE IF NOT EXISTS admins (id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT, email TEXT, phone TEXT, password_hash TEXT NOT NULL, salt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN', app_type TEXT NOT NULL DEFAULT 'business', business_id BIGINT, license_id BIGINT, expiry_date TEXT, permissions TEXT, failed_attempts INTEGER DEFAULT 0, locked_until BIGINT DEFAULT 0, created_at TEXT, updated_at TEXT, last_login_at TEXT)""",
+        """CREATE TABLE IF NOT EXISTS admins (id BIGSERIAL PRIMARY KEY, username TEXT UNIQUE NOT NULL, display_name TEXT, email TEXT, phone TEXT, password_hash TEXT NOT NULL, salt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN', app_type TEXT NOT NULL DEFAULT 'business', employee_creation_unlocked INTEGER NOT NULL DEFAULT 0, business_id BIGINT, license_id BIGINT, expiry_date TEXT, permissions TEXT, failed_attempts INTEGER DEFAULT 0, locked_until BIGINT DEFAULT 0, created_at TEXT, updated_at TEXT, last_login_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS branches (id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE, name TEXT NOT NULL, business_id BIGINT, address TEXT, phone TEXT, manager TEXT, is_active INTEGER DEFAULT 1, created_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS warehouses (id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE, name TEXT NOT NULL, business_id BIGINT NOT NULL, branch_id BIGINT, location TEXT, manager TEXT, phone TEXT, is_active INTEGER DEFAULT 1, created_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS users (id BIGSERIAL PRIMARY KEY, business_id BIGINT NOT NULL, branch_id BIGINT, employee_id TEXT, username TEXT UNIQUE NOT NULL, display_name TEXT, phone TEXT, password_hash TEXT NOT NULL, salt TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'ACTIVE', permissions TEXT, failed_attempts INTEGER DEFAULT 0, locked_until BIGINT DEFAULT 0, created_at TEXT, updated_at TEXT, last_login_at TEXT)""",
@@ -333,6 +335,8 @@ def _ensure_postgres_migrations(connection):
         connection.execute("ALTER TABLE admins ADD COLUMN role TEXT NOT NULL DEFAULT 'BUSINESS_ADMIN'")
     if not has_col('admins', 'app_type'):
         connection.execute("ALTER TABLE admins ADD COLUMN app_type TEXT NOT NULL DEFAULT 'business'")
+    if not has_col('admins', 'employee_creation_unlocked'):
+        connection.execute("ALTER TABLE admins ADD COLUMN employee_creation_unlocked INTEGER NOT NULL DEFAULT 0")
     if not has_col('users', 'employee_id'):
         connection.execute("ALTER TABLE users ADD COLUMN employee_id TEXT")
     if not has_col('users', 'permissions'):
