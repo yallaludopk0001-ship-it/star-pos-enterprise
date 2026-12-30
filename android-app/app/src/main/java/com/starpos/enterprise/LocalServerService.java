@@ -97,10 +97,28 @@ public class LocalServerService extends Service {
             startLocalServer(intent);
         } else if ("com.starpos.stop_local_server".equals(action)) {
             stopLocalServer();
+        } else if (action == null && LocalServerConfig.isServerEnabled(this)) {
+            // Android may recreate a START_STICKY foreground service with a
+            // null Intent after reclaiming the process. Restore the saved
+            // Business identity and license so the embedded server actually
+            // binds again instead of leaving an empty foreground service.
+            android.content.SharedPreferences licensePrefs =
+                getSharedPreferences("STAR_POS_LICENSE", MODE_PRIVATE);
+            long savedBusinessId = licensePrefs.getLong("business_id", -1L);
+            String savedLicenseKey = licensePrefs.getString("license_key", "");
+            if (savedBusinessId > 0L && savedLicenseKey != null
+                    && !savedLicenseKey.trim().isEmpty()) {
+                Intent restoreIntent = new Intent(this, LocalServerService.class);
+                restoreIntent.putExtra("business_id", savedBusinessId);
+                restoreIntent.putExtra("business_license_key", savedLicenseKey);
+                startLocalServer(restoreIntent);
+                Log.i(TAG, "Restoring embedded server after system service restart");
+            } else {
+                Log.w(TAG, "Cannot restore embedded server: activation data missing");
+                stopSelf();
+            }
         }
 
-        // If service is already running and we receive a start command,
-        // just return sticky to keep it running
         return START_STICKY;
     }
 
