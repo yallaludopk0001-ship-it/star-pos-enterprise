@@ -230,6 +230,8 @@ public class AdminManagementActivity extends Activity {
                 "\nLicense: " + (license.isEmpty() ? "none" : license) +
                 "  |  Expiry: " + admin.optString("expiry_date", "-") +
                 "  |  Max devices: " + admin.optInt("max_devices", 1) +
+                "\nEmployee ID creation: " +
+                (admin.optInt("employee_creation_unlocked", 0) == 1 ? "UNLOCKED" : "LOCKED") +
                 "\nTap to manage";
             TextView row = text(text, COLOR_TEXT, 13);
             row.setBackgroundColor(Color.WHITE);
@@ -466,7 +468,8 @@ public class AdminManagementActivity extends Activity {
             "Remove license",
             "Edit business",
             "Suspend business",
-            "Activate business"
+            "Activate business",
+            "Lock / Unlock Employee ID Creation"
         };
         new AlertDialog.Builder(this)
             .setTitle(admin.optString("username") + " - "
@@ -488,6 +491,8 @@ public class AdminManagementActivity extends Activity {
                         admin.optLong("business_id", 0), "SUSPENDED"); break;
                     case 9: setBusinessStatus(
                         admin.optLong("business_id", 0), "ACTIVE"); break;
+                    case 10: setEmployeeCreationLock(adminId,
+                        admin.optInt("employee_creation_unlocked", 0) != 1); break;
                     default: break;
                 }
             })
@@ -564,6 +569,21 @@ public class AdminManagementActivity extends Activity {
             })
             .setNegativeButton("CANCEL", null)
             .show();
+    }
+
+    private void setEmployeeCreationLock(final long adminId, final boolean unlock) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("status", unlock ? "UNLOCKED" : "LOCKED");
+            api("PUT", "/api/superadmin/admins/" + adminId + "/employee-creation",
+                body, (ok, result) -> {
+                    toast(ok ? (unlock ? "Employee ID creation unlocked" : "Employee ID creation locked")
+                        : "Setting update failed: " + result.message);
+                    loadFromServer();
+                });
+        } catch (Exception e) {
+            toast("Error: " + e.getMessage());
+        }
     }
 
     private void setAdminStatus(final long adminId, final String status) {
