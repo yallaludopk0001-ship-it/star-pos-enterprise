@@ -266,7 +266,7 @@ public final class SyncManager {
 
         Cursor c = db.rawQuery(
             "SELECT id, entity, entity_id, operation, payload, created_at " +
-            "FROM sync_outbox WHERE synced = 0 ORDER BY id ASC LIMIT ?",
+            "FROM sync_outbox WHERE lan_synced = 0 ORDER BY id ASC LIMIT ?",
             new String[]{String.valueOf(limit <= 0 ? 100 : limit)}
         );
 
@@ -326,6 +326,23 @@ public final class SyncManager {
             c.close();
         }
         return batch;
+    }
+
+    /** Marks delivery to the Business Admin LAN only; central sync remains pending. */
+    public static void markLanSynced(SQLiteDatabase db, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) return;
+        db.beginTransaction();
+        try {
+            ContentValues values = new ContentValues();
+            values.put("lan_synced", 1);
+            for (Long id : ids) {
+                db.update("sync_outbox", values, "id = ?",
+                    new String[]{String.valueOf(id)});
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     public static void markSynced(SQLiteDatabase db, List<Long> ids) {
