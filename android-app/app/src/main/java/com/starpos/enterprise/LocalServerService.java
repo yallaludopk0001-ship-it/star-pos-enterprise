@@ -188,27 +188,15 @@ public class LocalServerService extends Service {
                         businessId);
                     break;
                 case "/sync/push":
-                    // Handle sync push from employee
-                    // Read the body
-                    String body = "";
-                    try {
-                        // Simple body reading - in production would use proper content-length handling
-                        char[] buffer = new char[1024];
-                        int charsRead;
-                        while ((charsRead = in.read(buffer)) != -1) {
-                            body += new String(buffer, 0, charsRead);
-                            if (body.contains("\r\n\r\n")) break;
-                        }
-                    } catch (Exception e) {
-                        // Ignore body read errors
-                    }
-                    response = "{\"accepted\":0,\"skipped\":0,\"duplicates\":0,\"conflicts\":0}";
+                    // Fail closed until authenticated transaction persistence is implemented.
+                    statusCode = 501;
+                    response = "{\\"error\\":\\"Local transaction sync endpoint is not configured\\",\\"accepted\\":0}";
                     break;
 
                 case "/sync/pull":
-                    response = "{\"server_time\":\"" + System.currentTimeMillis() + "\",\"records\":[]}";
+                    statusCode = 501;
+                    response = "{\\"error\\":\\"Local transaction sync endpoint is not configured\\",\\"records\\":[]}";
                     break;
-
                 case "/employees":
                     // Return employee list for this business
                     // In production, would query the local database
