@@ -1,152 +1,70 @@
 package com.starpos.enterprise;
 
 import android.content.Context;
-import android.content.Intent;
 import android.util.Log;
-
-import androidx.annotation.Nullable;
 
 import java.util.Timer;
 import java.util.TimerTask;
 
-/**
- * Handles periodic synchronization scheduling for both Business Admin
- * and Employee apps.
- * 
- * Business Admin: syncs data with Employee devices
- * Employee: syncs with Admin server and queues for later sync
- */
+/** Schedules server availability checks; transaction sync is not implemented here. */
 public class SyncScheduler {
-
     private static final String TAG = "SyncScheduler";
+    private static final long BUSINESS_SYNC_INTERVAL = 60000;
+    private static final long EMPLOYEE_SYNC_INTERVAL = 30000;
+    private static final long OFFLINE_CHECK_INTERVAL = 120000;
 
-    // Sync schedule intervals (in milliseconds)
-    private static final long BUSINESS_SYNC_INTERVAL = 60000;     // 1 minute
-    private static final long EMPLOYEE_SYNC_INTERVAL = 30000;     // 30 seconds
-    private static final long OFFLINE_CHECK_INTERVAL = 120000;    // 2 minutes
-
-    // Sync types
     public static final int SYNC_TYPE_BUSINESS_TO_EMPLOYEE = 1;
     public static final int SYNC_TYPE_EMPLOYEE_TO_ADMIN = 2;
     public static final int SYNC_TYPE_HEARTBEAT = 3;
 
-    private static Timer businessSyncTimer = null;
-    private static Timer employeeSyncTimer = null;
-    private static Timer offlineCheckTimer = null;
+    private static Timer businessSyncTimer;
+    private static Timer employeeSyncTimer;
+    private static Timer offlineCheckTimer;
 
-    /**
-     * Start periodic sync scheduling for the Business Admin app.
-     * Business server syncs with Employee devices.
-     * 
-     * @param context the application context
-     */
     public static void scheduleBusinessSync(Context context) {
-        if (businessSyncTimer != null) {
-            businessSyncTimer.cancel();
-        }
-
-        businessSyncTimer = new Timer();
+        if (businessSyncTimer != null) businessSyncTimer.cancel();
+        businessSyncTimer = new Timer("starpos-business-check", true);
         businessSyncTimer.scheduleAtFixedRate(new TimerTask() {
-            @Override
-            public void run() {
-                // Check if local server is running
-                if (LocalServerController.isRunning(context)) {
-                    // Perform sync with connected Employee devices
-                    // In production, would query connected employees and sync
-                    Log.d(TAG, "Business sync cycle - checking Employee connections");
-                } else {
-                    Log.d(TAG, "Business sync cycle - local server not running");
-                }
+            @Override public void run() {
+                Log.d(TAG, "Business server running: " + LocalServerController.isRunning(context));
             }
         }, 0, BUSINESS_SYNC_INTERVAL);
     }
 
-    /**
-     * Start periodic sync scheduling for the Employee app.
-     * Employee syncs with Admin server.
-     * 
-     * @param context the application context
-     */
     public static void scheduleEmployeeSync(Context context) {
-        if (employeeSyncTimer != null) {
-            employeeSyncTimer.cancel();
-        }
-
-        employeeSyncTimer = new Timer();
+        if (employeeSyncTimer != null) employeeSyncTimer.cancel();
+        employeeSyncTimer = new Timer("starpos-employee-check", true);
         employeeSyncTimer.scheduleAtFixedRate(new TimerTask() {
-            @Override
-            public void run() {
-                // Check connectivity and sync with Admin server
-                // In production, would check if Admin server is reachable
-                // and sync pending transactions
-                Log.d(TAG, "Employee sync cycle - checking Admin server connectivity");
+            @Override public void run() {
+                Log.d(TAG, "Admin server reachable: " + new LocalServerClient(context).isServerAccessible());
             }
         }, 0, EMPLOYEE_SYNC_INTERVAL);
     }
 
-    /**
-     * Start periodic offline status checking.
-     * Checks if the Admin server has become available after being offline.
-     * 
-     * @param context the application context
-     */
     public static void scheduleOfflineCheck(Context context) {
-        if (offlineCheckTimer != null) {
-            offlineCheckTimer.cancel();
-        }
-
-        offlineCheckTimer = new Timer();
+        if (offlineCheckTimer != null) offlineCheckTimer.cancel();
+        offlineCheckTimer = new Timer("starpos-offline-check", true);
         offlineCheckTimer.scheduleAtFixedRate(new TimerTask() {
-            @Override
-            public void run() {
-                // Check if local server is available for Business Admin
-                // Or if Admin server is reachable for Employee
-                boolean businessServer = LocalServerController.isRunning(context);
-                Log.d(TAG, "Offline check - Business server: " + businessServer);
+            @Override public void run() {
+                Log.d(TAG, "Business server running: " + LocalServerController.isRunning(context));
             }
         }, 0, OFFLINE_CHECK_INTERVAL);
     }
 
-    /**
-     * Trigger an immediate sync cycle.
-     * 
-     * @param context the application context
-     * @param syncType one of SYNC_TYPE_* constants
-     */
     public static void triggerSync(Context context, int syncType) {
-        switch (syncType) {
-            case SYNC_TYPE_BUSINESS_TO_EMPLOYEE:
-                scheduleBusinessSync(context);
-                break;
-            case SYNC_TYPE_EMPLOYEE_TO_ADMIN:
-                scheduleEmployeeSync(context);
-                break;
-            case SYNC_TYPE_HEARTBEAT:
-                // Just check connectivity
-                if (context != null) {
-                    LocalServerClient client = new LocalServerClient(context);
-                    client.pingServer();
-                }
-                break;
+        if (context == null) return;
+        if (syncType == SYNC_TYPE_HEARTBEAT) {
+            new LocalServerClient(context).pingServer();
+        } else if (syncType == SYNC_TYPE_BUSINESS_TO_EMPLOYEE) {
+            scheduleBusinessSync(context);
+        } else if (syncType == SYNC_TYPE_EMPLOYEE_TO_ADMIN) {
+            scheduleEmployeeSync(context);
         }
     }
 
-    /**
-     * Stop all sync timers.
-     * 
-     * @param context the application context
-     */
     public static void stopAllSyncTimers(Context context) {
-        if (businessSyncTimer != null) {
-            businessSyncTimer.cancel();
-            businessSyncTimer = null;
-        }
-        if (employeeSyncTimer != null) {
-            employeeSyncTimer.cancel();
-            employeeSyncTimer = null;
-        }
-        if (offlineCheckTimer != null) {
-            offlineCheckTimer.cancel();
-            offlineCheckTimer = null;
-        }
+        if (businessSyncTimer != null) { businessSyncTimer.cancel(); businessSyncTimer = null; }
+        if (employeeSyncTimer != null) { employeeSyncTimer.cancel(); employeeSyncTimer = null; }
+        if (offlineCheckTimer != null) { offlineCheckTimer.cancel(); offlineCheckTimer = null; }
     }
+}
