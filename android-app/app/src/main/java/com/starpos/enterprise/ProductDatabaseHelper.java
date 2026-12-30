@@ -8,6 +8,9 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.util.Log;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -2641,6 +2644,79 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
         } finally {
             cursor.close();
         }
+    }
+
+    /**
+     * Cache the Business Admin's safe product catalog on this Employee device.
+     * Existing purchase cost and other private fields are never overwritten.
+     * If the Employee has pending local sales/stock events, preserve local
+     * quantities so a catalog refresh cannot undo local offline activity.
+     */
+    public int applyLanProductCatalog(JSONArray products) {
+        if (products == null) return 0;
+        SQLiteDatabase db = getWritableDatabase();
+        int applied = 0;
+        Cursor pending = db.rawQuery(
+            "SELECT COUNT(*) FROM sync_outbox WHERE synced = 0 " +
+            "AND entity IN ('sale','stock_adjustment')", null);
+        boolean preserveLocalQuantity;
+        try {
+            preserveLocalQuantity = pending.moveToFirst() && pending.getInt(0) > 0;
+        } finally {
+            pending.close();
+        }
+
+        db.beginTransaction();
+        try {
+            for (int i = 0; i < products.length(); i++) {
+                JSONObject product = products.optJSONObject(i);
+                if (product == null) continue;
+                long remoteId = product.optLong("id", 0);
+                String sku = product.optString("sku", "").trim();
+                if (sku.isEmpty()) sku = "LAN-" + remoteId;
+                String name = product.optString("name", "").trim();
+                if (name.isEmpty()) continue;
+
+                ContentValues values = new ContentValues();
+                values.put("name", name);
+                values.put("sale_price", product.optDouble("sale_price", 0));
+                values.put("min_stock", product.optDouble("min_stock", 0));
+                values.put("category", product.optString("category", ""));
+                values.put("brand", product.optString("brand", ""));
+                values.put("barcode", product.optString("barcode", ""));
+                values.put("sales_tax", product.optDouble("sales_tax", 0));
+                values.put("additional_tax", product.optDouble("additional_tax", 0));
+                values.put("advance_tax", product.optDouble("advance_tax", 0));
+                values.put("apply_advance_tax", product.optInt("apply_advance_tax", 0));
+                values.put("tax_per_unit", product.optDouble("tax_per_unit", 0));
+                values.put("tax_mode", product.optString("tax_mode", "EXCLUDED"));
+                if (!preserveLocalQuantity) {
+                    values.put("quantity", product.optDouble("quantity", 0));
+                }
+
+                Cursor existing = db.rawQuery(
+                    "SELECT id FROM products WHERE sku = ? LIMIT 1",
+                    new String[]{sku});
+                boolean found;
+                try {
+                    found = existing.moveToFirst();
+                } finally {
+                    existing.close();
+                }
+                if (found) {
+                    db.update("products", values, "sku = ?", new String[]{sku});
+                } else {
+                    values.put("sku", sku);
+                    if (preserveLocalQuantity) values.put("quantity", 0);
+                    db.insert("products", null, values);
+                }
+                applied++;
+            }
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+        return applied;
     }
 
     // =====================================================
