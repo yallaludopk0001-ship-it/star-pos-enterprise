@@ -342,14 +342,18 @@ public class LocalServerClient {
                 }
 
                 final int pageSize = 500;
-                int offset = 0;
-                int total = -1;
-                long remoteBusinessId = 0;
+                long afterId = 0L;
+                long snapshotMaxId = -1L;
+                long remoteBusinessId = 0L;
+                boolean hasMore = true;
+                int pageCount = 0;
                 JSONArray allProducts = new JSONArray();
 
-                do {
-                    URL url = new URL(serverUrl + "/products?limit=" + pageSize
-                        + "&offset=" + offset);
+                while (hasMore) {
+                    String pageUrl = serverUrl + "/products?limit=" + pageSize
+                        + "&after_id=" + afterId;
+                    if (snapshotMaxId >= 0L) pageUrl += "&max_id=" + snapshotMaxId;
+                    URL url = new URL(pageUrl);
                     connection = (HttpURLConnection) url.openConnection();
                     connection.setRequestMethod("GET");
                     connection.setConnectTimeout(10000);
@@ -367,33 +371,56 @@ public class LocalServerClient {
                     connection.disconnect();
                     connection = null;
                     JSONObject page = new JSONObject(response);
-                    long pageBusinessId = page.optLong("business_id", 0);
+                    long pageBusinessId = page.optLong("business_id", 0L);
                     JSONArray pageProducts = page.optJSONArray("products");
                     if (pageBusinessId <= 0 || pageProducts == null) {
                         callback.onError("Invalid product catalog response");
                         return;
                     }
-                    if (remoteBusinessId == 0) remoteBusinessId = pageBusinessId;
+                    if (remoteBusinessId == 0L) remoteBusinessId = pageBusinessId;
                     if (remoteBusinessId != pageBusinessId) {
                         callback.onError("Business changed during catalog download");
                         return;
                     }
 
-                    if (total < 0) total = page.optInt("total", -1);
-                    for (int i = 0; i < pageProducts.length(); i++) {
-                        allProducts.put(pageProducts.getJSONObject(i));
+                    // Older servers return the entire catalog and have no snapshot cursor.
+                    if (!page.has("snapshot_max_id")) {
+                        for (int i = 0; i < pageProducts.length(); i++) {
+                            allProducts.put(pageProducts.getJSONObject(i));
+                        }
+                        break;
                     }
-                    int received = pageProducts.length();
-                    if (received == 0) break;
-                    offset += received;
 
-                    // Older server versions return the complete catalog without paging metadata.
-                    if (total < 0) break;
-                    if (offset > total) {
-                        callback.onError("Invalid catalog paging response");
+                    long pageMaxId = page.optLong("snapshot_max_id", -1L);
+                    if (pageMaxId < 0L || (snapshotMaxId >= 0L && pageMaxId != snapshotMaxId)) {
+                        callback.onError("Invalid catalog snapshot");
                         return;
                     }
-                } while (offset < total);
+                    snapshotMaxId = pageMaxId;
+                    long nextAfterId = afterId;
+                    for (int i = 0; i < pageProducts.length(); i++) {
+                        JSONObject product = pageProducts.getJSONObject(i);
+                        long productId = product.optLong("id", -1L);
+                        if (productId <= nextAfterId || productId > snapshotMaxId) {
+                            callback.onError("Catalog page contains an invalid product cursor");
+                            return;
+                        }
+                        allProducts.put(product);
+                        nextAfterId = productId;
+                    }
+                    boolean pageHasMore = page.optBoolean("has_more", false);
+                    if (pageHasMore && nextAfterId == afterId) {
+                        callback.onError("Catalog paging made no progress");
+                        return;
+                    }
+                    afterId = nextAfterId;
+                    hasMore = pageHasMore;
+                    pageCount++;
+                    if (pageCount > 1000) {
+                        callback.onError("Catalog exceeds safe paging limit");
+                        return;
+                    }
+                }
 
                 JSONObject combined = new JSONObject();
                 combined.put("business_id", remoteBusinessId);
