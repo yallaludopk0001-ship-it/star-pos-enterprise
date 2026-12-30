@@ -64,6 +64,7 @@ public class EmployeeDashboardActivity extends Activity {
 
         render();
         refreshLanCatalog();
+        pushPendingLanEvents();
     }
 
 
@@ -110,6 +111,62 @@ public class EmployeeDashboardActivity extends Activity {
                 android.util.Log.i("EmployeeDashboard", "LAN catalog unavailable: " + error);
             }
         });
+    }
+
+
+    /**
+     * Deliver Employee outbox events to the Business phone. LAN acknowledgement
+     * is stored separately from central-server acknowledgement, so an event
+     * remains queued for upstream SQL sync as well.
+     */
+    private void pushPendingLanEvents() {
+        String lanToken = getSharedPreferences(
+            "STAR_POS_LAN_SESSION", MODE_PRIVATE
+        ).getString("lan_token", null);
+        String lanUrl = getSharedPreferences(
+            "STAR_POS_LAN_SESSION", MODE_PRIVATE
+        ).getString("lan_server_url", null);
+        if (lanToken == null || lanToken.trim().isEmpty()
+            || lanUrl == null || lanUrl.trim().isEmpty()) {
+            return;
+        }
+
+        try {
+            SyncManager.OutboxBatch batch = SyncManager.nextLanBatch(db(), 100);
+            if (batch.records.length() == 0 || batch.ids.isEmpty()) return;
+            LocalServerClient client = new LocalServerClient(this);
+            client.syncPush(batch.records, new LocalServerClient.SyncPushCallback() {
+                @Override
+                public void onSuccess(int code, org.json.JSONObject result) {
+                    int accepted = result.optInt("accepted", 0);
+                    int duplicates = result.optInt("duplicates", 0);
+                    int rejected = result.optInt("rejected", batch.ids.size());
+                    if (code == 200 && rejected == 0
+                        && accepted + duplicates == batch.ids.size()) {
+                        try {
+                            SyncManager.markLanSynced(db(), batch.ids);
+                            runOnUiThread(() -> {
+                                if (!isFinishing()) {
+                                    toast("LAN Sync: " + (accepted + duplicates) + " events received");
+                                }
+                            });
+                        } catch (Exception e) {
+                            android.util.Log.e("EmployeeDashboard", "LAN acknowledgement failed", e);
+                        }
+                    } else {
+                        android.util.Log.w("EmployeeDashboard",
+                            "LAN events require retry/review; rejected=" + rejected);
+                    }
+                }
+
+                @Override
+                public void onError(String error) {
+                    android.util.Log.i("EmployeeDashboard", "LAN event push deferred: " + error);
+                }
+            });
+        } catch (Exception e) {
+            android.util.Log.e("EmployeeDashboard", "Could not prepare LAN events", e);
+        }
     }
 
     private SQLiteDatabase db() {
