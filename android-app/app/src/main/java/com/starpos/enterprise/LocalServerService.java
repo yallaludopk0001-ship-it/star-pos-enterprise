@@ -301,25 +301,33 @@ public class LocalServerService extends Service {
                     response = "{\"error\":\"Unauthorized\"}";
                 } else {
                     int limit = Math.max(1, Math.min(500, queryInt(query, "limit", 500)));
-                    int pageOffset = Math.max(0, queryInt(query, "offset", 0));
-                    Cursor countCursor = db.rawQuery("SELECT COUNT(*) FROM products", null);
-                    int totalProducts;
+                    long afterId = Math.max(0L, queryLong(query, "after_id", 0L));
+                    long currentMaxId;
+                    Cursor maxCursor = db.rawQuery(
+                        "SELECT COALESCE(MAX(id), 0) FROM products", null);
                     try {
-                        totalProducts = countCursor.moveToFirst() ? countCursor.getInt(0) : 0;
+                        currentMaxId = maxCursor.moveToFirst() ? maxCursor.getLong(0) : 0L;
                     } finally {
-                        countCursor.close();
+                        maxCursor.close();
                     }
+                    long snapshotMaxId = queryLong(query, "max_id", -1L);
+                    if (snapshotMaxId < 0L) snapshotMaxId = currentMaxId;
+                    else snapshotMaxId = Math.min(snapshotMaxId, currentMaxId);
+
                     JSONArray products = new JSONArray();
                     Cursor productCursor = db.rawQuery(
                         "SELECT id, sku, name, sale_price, quantity, min_stock, " +
                         "category, brand, barcode, sales_tax, additional_tax, " +
                         "advance_tax, apply_advance_tax, tax_per_unit, tax_mode " +
-                        "FROM products ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?",
-                        new String[]{String.valueOf(limit), String.valueOf(pageOffset)});
+                        "FROM products WHERE id > ? AND id <= ? ORDER BY id ASC LIMIT ?",
+                        new String[]{String.valueOf(afterId), String.valueOf(snapshotMaxId),
+                            String.valueOf(limit)});
+                    long nextAfterId = afterId;
                     try {
                         while (productCursor.moveToNext()) {
                             JSONObject product = new JSONObject();
-                            product.put("id", productCursor.getLong(0));
+                            long productId = productCursor.getLong(0);
+                            product.put("id", productId);
                             product.put("sku", productCursor.getString(1));
                             product.put("name", productCursor.getString(2));
                             product.put("sale_price", productCursor.getDouble(3));
@@ -335,18 +343,26 @@ public class LocalServerService extends Service {
                             product.put("tax_per_unit", productCursor.getDouble(13));
                             product.put("tax_mode", productCursor.getString(14));
                             products.put(product);
+                            nextAfterId = productId;
                         }
                     } finally {
                         productCursor.close();
                     }
+                    Cursor moreCursor = db.rawQuery(
+                        "SELECT EXISTS(SELECT 1 FROM products WHERE id > ? AND id <= ?)",
+                        new String[]{String.valueOf(nextAfterId), String.valueOf(snapshotMaxId)});
+                    boolean hasMore;
+                    try {
+                        hasMore = moreCursor.moveToFirst() && moreCursor.getInt(0) == 1;
+                    } finally {
+                        moreCursor.close();
+                    }
                     JSONObject result = new JSONObject();
                     result.put("business_id", businessId);
                     result.put("products", products);
-                    result.put("total", totalProducts);
-                    result.put("offset", pageOffset);
-                    result.put("limit", limit);
-                    result.put("next_offset", pageOffset + products.length());
-                    result.put("has_more", pageOffset + products.length() < totalProducts);
+                    result.put("snapshot_max_id", snapshotMaxId);
+                    result.put("next_after_id", nextAfterId);
+                    result.put("has_more", hasMore);
                     response = result.toString();
                 }
             } else if ("POST".equals(method) && "/sync/push".equals(path)) {
@@ -455,6 +471,18 @@ public class LocalServerService extends Service {
             String[] parts = pair.split("=", 2);
             if (parts.length == 2 && key.equals(parts[0])) {
                 try { return Integer.parseInt(parts[1]); }
+                catch (NumberFormatException ignored) { return fallback; }
+            }
+        }
+        return fallback;
+    }
+
+    private long queryLong(String query, String key, long fallback) {
+        if (query == null || query.isEmpty()) return fallback;
+        for (String pair : query.split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts.length == 2 && key.equals(parts[0])) {
+                try { return Long.parseLong(parts[1]); }
                 catch (NumberFormatException ignored) { return fallback; }
             }
         }
