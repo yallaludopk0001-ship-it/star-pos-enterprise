@@ -14,7 +14,23 @@ public class LocalServerController {
 
     private static final String TAG = "LocalServerController";
 
-    @Nullable
+    public static boolean isBusinessApp(Context context) {
+        return context != null && "business".equals(BuildConfig.FLAVOR);
+    }
+
+    public static boolean start(Context context) {
+        if (context == null || !isBusinessApp(context)) return false;
+        android.content.SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences("STAR_POS_LICENSE", Context.MODE_PRIVATE);
+        long businessId = prefs.getLong("business_id", -1);
+        String licenseKey = LocalServerConfig.getBusinessLicenseKey(context);
+        if (businessId < 0 || licenseKey == null || licenseKey.isEmpty()) {
+            Log.w(TAG, "Business activation data is not available; local server not started");
+            return false;
+        }
+        return start(context, businessId, licenseKey);
+    }
+
     public static boolean start(Context context, long businessId, String businessLicenseKey) {
         if (context == null) {
             Log.e(TAG, "Context is null; cannot start local server");
