@@ -312,7 +312,6 @@ public class LocalServerService extends Service {
                     }
                     long snapshotMaxId = queryLong(query, "max_id", -1L);
                     if (snapshotMaxId < 0L) snapshotMaxId = currentMaxId;
-                    else snapshotMaxId = Math.min(snapshotMaxId, currentMaxId);
 
                     JSONArray products = new JSONArray();
                     Cursor productCursor = db.rawQuery(
