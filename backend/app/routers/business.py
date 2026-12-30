@@ -471,6 +471,15 @@ def add_user(
     connection=Depends(get_db),
 ):
     business_id = _business_id(principal)
+    admin = connection.execute(
+        "SELECT employee_creation_unlocked FROM admins WHERE id = ? AND business_id = ?",
+        (principal["id"], business_id),
+    ).fetchone()
+    if not admin or int(admin["employee_creation_unlocked"] or 0) != 1:
+        raise HTTPException(
+            status_code=403,
+            detail="Employee ID creation is locked by Super Admin",
+        )
     username = payload.username.strip()
     employee_id = (payload.employee_id or "").strip() or None
 
