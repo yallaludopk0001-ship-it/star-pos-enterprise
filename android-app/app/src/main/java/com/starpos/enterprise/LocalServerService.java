@@ -18,6 +18,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -49,6 +53,13 @@ public class LocalServerService extends Service {
     private boolean isRunning = false;
     private Thread serverThread = null;
     private ServerSocket serverSocket = null;
+
+    // Bound concurrent LAN requests to protect the phone from thread exhaustion.
+    private final ThreadPoolExecutor clientExecutor = new ThreadPoolExecutor(
+        2, 8, 60L, TimeUnit.SECONDS,
+        new ArrayBlockingQueue<Runnable>(16),
+        new ThreadPoolExecutor.AbortPolicy()
+    );
 
     // Business data
     private long businessId = -1;
@@ -121,13 +132,19 @@ public class LocalServerService extends Service {
                     try {
                         final java.net.Socket clientSocket = serverSocket.accept();
                         
-                        new Thread(() -> {
-                            try {
-                                handleClient(clientSocket);
-                            } catch (Exception e) {
-                                Log.e(TAG, "Error handling client connection", e);
-                            }
-                        }).start();
+                        try {
+                            clientExecutor.execute(() -> {
+                                try {
+                                    handleClient(clientSocket);
+                                } catch (Exception e) {
+                                    Log.e(TAG, "Error handling client connection", e);
+                                    try { clientSocket.close(); } catch (IOException ignored) { }
+                                }
+                            });
+                        } catch (RejectedExecutionException busy) {
+                            Log.w(TAG, "Wireless server is busy; rejecting connection");
+                            try { clientSocket.close(); } catch (IOException ignored) { }
+                        }
                     } catch (java.net.SocketTimeoutException toe) {
                         // Timeout - just continue the loop for checks
                         if (!isRunning) break;
@@ -409,6 +426,17 @@ public class LocalServerService extends Service {
         } catch (IOException e) {
             return false;
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        isRunning = false;
+        serviceRunning = false;
+        if (serverSocket != null) {
+            try { serverSocket.close(); } catch (IOException ignored) { }
+        }
+        clientExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private void createNotificationChannel() {
