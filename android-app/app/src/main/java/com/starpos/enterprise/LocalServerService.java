@@ -103,6 +103,7 @@ public class LocalServerService extends Service {
                 serverSocket = new java.net.ServerSocket(LOCAL_SERVER_PORT, 50, 
                     InetAddress.getByName(SERVER_BIND_ADDRESS));
                 serverSocket.setSoTimeout(5000); // 5 second timeout for checks
+                serviceRunning = true;
 
                 Log.i(TAG, "Local Business Server started on port " + LOCAL_SERVER_PORT);
 
@@ -181,12 +182,11 @@ public class LocalServerService extends Service {
                     break;
 
                 case "/status":
-                    // Return server status and business data
+                    // Never expose the business license key over the LAN.
                     response = String.format(
-                        "{\"status\":\"running\",\"business_id\":%d,\"license_key\":\"%s\"}",
-                        businessId, businessLicenseKey);
+                        "{\\"status\\":\\"running\\",\\"business_id\\":%d}",
+                        businessId);
                     break;
-
                 case "/sync/push":
                     // Handle sync push from employee
                     // Read the body
