@@ -332,14 +332,36 @@ public final class SyncManager {
                     continue;
                 }
 
+                String entity = record.optString("entity", "");
+                String entityId = record.optString("entity_id", "");
+                String operation = "SERVER_" + record.optString("operation", "UPSERT");
+                String payload = record.optString("payload", "{}");
+                String updatedAt = record.optString("updated_at", "");
+
+                // Pulls are incremental but may be repeated after a timeout or
+                // app restart. Keep the review queue idempotent.
+                Cursor existing = db.rawQuery(
+                    "SELECT 1 FROM sync_outbox WHERE business_id = ? " +
+                    "AND entity = ? AND entity_id = ? AND operation = ? " +
+                    "AND payload = ? AND created_at = ? LIMIT 1",
+                    new String[]{String.valueOf(businessId), entity, entityId,
+                        operation, payload, updatedAt}
+                );
+                boolean alreadyStored;
+                try {
+                    alreadyStored = existing.moveToFirst();
+                } finally {
+                    existing.close();
+                }
+                if (alreadyStored) continue;
+
                 ContentValues values = new ContentValues();
                 values.put("business_id", businessId);
-                values.put("entity", record.optString("entity"));
-                values.put("entity_id", record.optLong("entity_id"));
-                values.put("operation", "SERVER_" +
-                    record.optString("operation"));
-                values.put("payload", record.optString("payload"));
-                values.put("created_at", record.optString("updated_at"));
+                values.put("entity", entity);
+                values.put("entity_id", entityId);
+                values.put("operation", operation);
+                values.put("payload", payload);
+                values.put("created_at", updatedAt);
                 values.put("synced", 1);
                 values.put("synced_at", ActivityLogger.now());
 
