@@ -168,7 +168,7 @@ public class LocalServerClient {
                 } else {
                     callback.onError("Server returned code: " + code);
                 }
-            } catch (IOException e) {
+            } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error getting server status", e);
                 callback.onError(e.getMessage());
             }
@@ -216,7 +216,7 @@ public class LocalServerClient {
                 
                 JSONObject data = new JSONObject(response);
                 callback.onSuccess(code, data);
-            } catch (IOException e) {
+            } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error pushing sync records", e);
                 callback.onError(e.getMessage());
             }
@@ -257,7 +257,7 @@ public class LocalServerClient {
                 } else {
                     callback.onError("Server returned code: " + code);
                 }
-            } catch (IOException e) {
+            } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error pulling sync records", e);
                 callback.onError(e.getMessage());
             }
@@ -292,7 +292,7 @@ public class LocalServerClient {
                 } else {
                     callback.onError("Server returned code: " + code);
                 }
-            } catch (IOException e) {
+            } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error getting employees", e);
                 callback.onError(e.getMessage());
             }
@@ -327,7 +327,7 @@ public class LocalServerClient {
                 } else {
                     callback.onError("Server returned code: " + code);
                 }
-            } catch (IOException e) {
+            } catch (IOException | org.json.JSONException e) {
                 Log.e(TAG, "Error getting products", e);
                 callback.onError(e.getMessage());
             }
@@ -461,7 +461,7 @@ public class LocalServerClient {
             connection.setInstanceFollowRedirects(false);
             int response = connection.getResponseCode();
             return (response >= 200 && response < 300);
-        } catch (IOException e) {
+        } catch (IOException | org.json.JSONException e) {
             return false;
         }
     }
