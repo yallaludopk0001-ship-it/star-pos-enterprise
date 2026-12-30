@@ -98,8 +98,9 @@ public final class SyncManager {
     // =====================================================
 
     /**
-     * Queues a POS change for sync. Does nothing when sync is not
-     * configured, and never throws into a POS transaction.
+     * Queues every POS change locally, even before a server URL is configured.
+     * Local persistence is mandatory for offline-first operation; network
+     * availability only controls when the outbox is drained.
      */
     public static void enqueue(
         SQLiteDatabase db,
@@ -109,7 +110,7 @@ public final class SyncManager {
         JSONObject payload
     ) {
         try {
-            if (db == null || !isEnabled(db)) {
+            if (db == null || !db.isOpen()) {
                 return;
             }
 
@@ -163,7 +164,7 @@ public final class SyncManager {
         String operation
     ) {
         try {
-            if (db == null || !isEnabled(db)) {
+            if (db == null || !db.isOpen()) {
                 return;
             }
 
