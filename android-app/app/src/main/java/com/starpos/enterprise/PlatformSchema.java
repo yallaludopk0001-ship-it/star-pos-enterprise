@@ -242,7 +242,8 @@ public class PlatformSchema {
             "created_at TEXT," +
             "synced INTEGER DEFAULT 0," +
             "synced_at TEXT," +
-            "event_uuid TEXT)"
+            "event_uuid TEXT," +
+            "lan_synced INTEGER DEFAULT 0)"
         );
 
         createIndexes(db);
@@ -271,6 +272,8 @@ public class PlatformSchema {
      */
     private static void addBusinessColumns(SQLiteDatabase db) {
         addColumnIfMissing(db, "sync_outbox", "event_uuid", "TEXT");
+        addColumnIfMissing(db, "sync_outbox", "lan_synced", "INTEGER DEFAULT 0");
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_lan_synced ON sync_outbox(lan_synced)");
         // Backfill stable identifiers for queued events created by older app versions.
         db.execSQL(
             "UPDATE sync_outbox SET event_uuid = lower(hex(randomblob(16))) " +
