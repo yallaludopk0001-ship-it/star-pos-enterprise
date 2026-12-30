@@ -186,6 +186,10 @@ public class AdminPanelActivity extends Activity {
                 showWirelessServer());
         }
 
+        if (isAdmin() || allowed("SYNC_MANAGE")) {
+            navButton("EMPLOYEE LAN INBOX", v -> showLanInbox());
+        }
+
         if (isAdmin() || allowed("LICENSE_VIEW")) {
             navButton("LICENSE INFO", v -> showLicenseInfo());
         }
@@ -320,6 +324,49 @@ public class AdminPanelActivity extends Activity {
                 }, "StarPosWirelessServerStop").start();
             })
             .setNeutralButton("CLOSE", null)
+            .show();
+    }
+
+    /**
+     * Read-only review of events received from Employee devices.
+     * Events are not applied to operational tables automatically.
+     */
+    private void showLanInbox() {
+        StringBuilder message = new StringBuilder();
+        Cursor cursor = db().rawQuery(
+            "SELECT event_uuid, entity, entity_id, operation, employee_id, " +
+            "received_at, status FROM lan_sync_inbox " +
+            "WHERE business_id = ? ORDER BY id DESC LIMIT 40",
+            new String[]{String.valueOf(businessId)}
+        );
+        int total = 0;
+        try {
+            while (cursor.moveToNext()) {
+                total++;
+                message.append("#").append(total).append("  ")
+                    .append(cursor.getString(1)).append(" / ")
+                    .append(cursor.getString(3)).append("\n")
+                    .append("Record: ").append(cursor.getString(2))
+                    .append("  Employee: ").append(cursor.getLong(4)).append("\n")
+                    .append(cursor.getString(5)).append("  [")
+                    .append(cursor.getString(6)).append("]\n")
+                    .append("Event: ").append(cursor.getString(0)).append("\n\n");
+            }
+        } finally {
+            cursor.close();
+        }
+        if (total == 0) {
+            message.append("No Employee events have been received yet.");
+        } else {
+            message.insert(0, "Latest " + total +
+                " received events (maximum 40). These are pending review and have not changed stock or sales records.\n\n");
+        }
+
+        new AlertDialog.Builder(this)
+            .setTitle("EMPLOYEE LAN INBOX")
+            .setMessage(message.toString())
+            .setPositiveButton("REFRESH", (dialog, which) -> showLanInbox())
+            .setNegativeButton("CLOSE", null)
             .show();
     }
 
