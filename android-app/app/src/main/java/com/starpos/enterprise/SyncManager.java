@@ -273,6 +273,17 @@ public final class SyncManager {
             payload.put("delta", delta);
             payload.put("stock_after", stockAfter);
             payload.put("reason", reason);
+            Cursor product = db.rawQuery(
+                "SELECT sku, name FROM products WHERE id = ? LIMIT 1",
+                new String[]{String.valueOf(productId)});
+            try {
+                if (product.moveToFirst()) {
+                    payload.put("sku", product.getString(0));
+                    payload.put("name", product.getString(1));
+                }
+            } finally {
+                product.close();
+            }
             enqueue(db, "stock_adjustment", productId, "UPSERT", payload);
         } catch (Exception ignored) {
         }
