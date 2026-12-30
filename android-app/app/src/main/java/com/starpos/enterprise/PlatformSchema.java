@@ -241,7 +241,8 @@ public class PlatformSchema {
             "payload TEXT," +
             "created_at TEXT," +
             "synced INTEGER DEFAULT 0," +
-            "synced_at TEXT)"
+            "synced_at TEXT," +
+            "event_uuid TEXT)"
         );
 
         createIndexes(db);
@@ -261,6 +262,7 @@ public class PlatformSchema {
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash)");
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_outbox_synced ON sync_outbox(synced)");
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_event_uuid ON sync_outbox(event_uuid) WHERE event_uuid IS NOT NULL");
     }
 
     /**
@@ -269,6 +271,37 @@ public class PlatformSchema {
      * to the platform businesses.
      */
     private static void addBusinessColumns(SQLiteDatabase db) {
+        addColumnIfMissing(db, "sync_outbox", "event_uuid", "TEXT");
+        // Backfill stable identifiers for queued events created by older app versions.
+        db.execSQL(
+            "UPDATE sync_outbox SET event_uuid = lower(hex(randomblob(16))) " +
+            "WHERE event_uuid IS NULL OR trim(event_uuid) = ''"
+        );
+        db.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_event_uuid " +
+            "ON sync_outbox(event_uuid) WHERE event_uuid IS NOT NULL"
+        );
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS lan_sync_inbox (" +
+            "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "event_uuid TEXT NOT NULL UNIQUE," +
+            "business_id INTEGER NOT NULL," +
+            "employee_id INTEGER NOT NULL," +
+            "device_id TEXT NOT NULL," +
+            "entity TEXT NOT NULL," +
+            "entity_id TEXT," +
+            "operation TEXT NOT NULL," +
+            "payload TEXT NOT NULL," +
+            "received_at TEXT NOT NULL," +
+            "status TEXT NOT NULL DEFAULT 'PENDING_REVIEW'," +
+            "reviewed_at TEXT," +
+            "review_note TEXT)"
+        );
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_lan_inbox_status " +
+            "ON lan_sync_inbox(business_id, status, received_at)"
+        );
+
         addColumnIfMissing(db, "branches", "business_id", "INTEGER");
         addColumnIfMissing(db, "sales", "business_id", "INTEGER");
         addColumnIfMissing(db, "sales", "branch_id", "INTEGER");
