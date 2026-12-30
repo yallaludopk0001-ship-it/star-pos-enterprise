@@ -21,7 +21,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 13;
+    private static final int DB_VERSION = 14;
 
     private final Context appContext;
 
@@ -946,6 +946,148 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
             "notes TEXT," +
             "created_at TEXT)"
         );
+    }
+
+    /**
+     * Applies one Employee sale to this Business database exactly once.
+     * The inbox event UUID is the idempotency key. Product stock is checked
+     * and decremented inside the same transaction as the sale and its items.
+     * Returns null on success, DUPLICATE when already applied, or an error.
+     */
+    public synchronized String applyLanSaleEvent(
+        String eventUuid,
+        JSONObject payload
+    ) {
+        if (eventUuid == null || eventUuid.trim().isEmpty() || payload == null) {
+            return "Invalid sale event";
+        }
+        JSONArray items = payload.optJSONArray("items");
+        if (items == null || items.length() == 0 || items.length() > 200) {
+            return "Sale has no valid line items";
+        }
+
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            Cursor duplicate = db.rawQuery(
+                "SELECT id FROM sales WHERE source_event_id = ? LIMIT 1",
+                new String[]{eventUuid});
+            try {
+                if (duplicate.moveToFirst()) return "DUPLICATE";
+            } finally {
+                duplicate.close();
+            }
+
+            double declaredTotal = payload.optDouble("total", -1);
+            double paid = payload.optDouble("paid_amount", -1);
+            if (Double.isNaN(declaredTotal) || Double.isInfinite(declaredTotal)
+                || Double.isNaN(paid) || Double.isInfinite(paid)
+                || declaredTotal < 0 || paid < 0 || paid > declaredTotal + 0.000001) {
+                return "Invalid sale totals";
+            }
+
+            class PreparedLanLine {
+                String sku, name;
+                long productId;
+                double quantity, salePrice, purchasePrice, lineTotal, profit, stockBefore;
+            }
+            List<PreparedLanLine> prepared = new ArrayList<>();
+            double calculatedTotal = 0;
+
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject line = items.optJSONObject(i);
+                if (line == null) return "Invalid sale line";
+                String sku = line.optString("sku", "").trim();
+                double quantity = line.optDouble("quantity", 0);
+                double salePrice = line.optDouble("sale_price", -1);
+                double purchasePrice = line.optDouble("purchase_price", 0);
+                double lineTotal = line.optDouble("line_total", -1);
+                if (sku.isEmpty() || quantity <= 0 || salePrice < 0
+                    || purchasePrice < 0 || lineTotal < 0
+                    || Double.isNaN(quantity) || Double.isInfinite(quantity)
+                    || Double.isNaN(lineTotal) || Double.isInfinite(lineTotal)) {
+                    return "Invalid sale item values";
+                }
+
+                Cursor product = db.rawQuery(
+                    "SELECT id, name, quantity FROM products WHERE sku = ? LIMIT 1",
+                    new String[]{sku});
+                PreparedLanLine preparedLine = new PreparedLanLine();
+                try {
+                    if (!product.moveToFirst()) return "Product not found: " + sku;
+                    preparedLine.productId = product.getLong(0);
+                    preparedLine.name = product.getString(1);
+                    preparedLine.stockBefore = product.getDouble(2);
+                } finally {
+                    product.close();
+                }
+                if (preparedLine.stockBefore + 0.000001 < quantity) {
+                    return "Insufficient stock for " + sku;
+                }
+                preparedLine.sku = sku;
+                preparedLine.quantity = quantity;
+                preparedLine.salePrice = salePrice;
+                preparedLine.purchasePrice = purchasePrice;
+                preparedLine.lineTotal = lineTotal;
+                preparedLine.profit = (salePrice - purchasePrice) * quantity;
+                calculatedTotal += lineTotal;
+                prepared.add(preparedLine);
+            }
+
+            if (Math.abs(calculatedTotal - declaredTotal) > 0.02) {
+                return "Sale total does not match its line items";
+            }
+
+            String invoice = "LAN-" + getNextInvoiceNumber(db);
+            double due = Math.max(0, declaredTotal - paid);
+            ContentValues sale = new ContentValues();
+            sale.put("bill_no", invoice);
+            sale.put("total", declaredTotal);
+            sale.put("created_at", payload.optString("created_at", getCurrentDate()));
+            sale.putNull("customer_id");
+            sale.put("paid_amount", paid);
+            sale.put("due_amount", due);
+            sale.put("payment_status", due <= 0.000001 ? "PAID" : (paid > 0 ? "PARTIAL" : "CREDIT"));
+            sale.put("source_event_id", eventUuid);
+            long saleId = db.insertOrThrow("sales", null, sale);
+
+            for (PreparedLanLine line : prepared) {
+                ContentValues item = new ContentValues();
+                item.put("sale_id", saleId);
+                item.put("product_id", line.productId);
+                item.put("sku", line.sku);
+                item.put("name", line.name);
+                item.put("quantity", line.quantity);
+                item.put("sale_price", line.salePrice);
+                item.put("purchase_price", line.purchasePrice);
+                item.put("line_total", line.lineTotal);
+                item.put("profit", line.profit);
+                db.insertOrThrow("sale_items", null, item);
+
+                db.execSQL(
+                    "UPDATE products SET quantity = quantity - ? WHERE id = ? AND quantity >= ?",
+                    new Object[]{line.quantity, line.productId, line.quantity});
+                Cursor changed = db.rawQuery("SELECT changes()", null);
+                try {
+                    if (!changed.moveToFirst() || changed.getInt(0) != 1) {
+                        throw new IllegalStateException("Stock changed during LAN sale");
+                    }
+                } finally {
+                    changed.close();
+                }
+                InventoryManager.recordSale(db, line.productId, line.sku,
+                    line.name, line.quantity, line.stockBefore,
+                    line.stockBefore - line.quantity, invoice);
+            }
+
+            db.setTransactionSuccessful();
+            return null;
+        } catch (Exception e) {
+            Log.e(TAG, "LAN sale apply failed", e);
+            return "Could not apply sale: " + e.getMessage();
+        } finally {
+            db.endTransaction();
+        }
     }
 
     // =====================================================
