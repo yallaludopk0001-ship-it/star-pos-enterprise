@@ -124,7 +124,7 @@ public class EmployeeDashboardActivity extends Activity {
                             .append(eventId.length() > 8
                                 ? eventId.substring(0, 8) : eventId);
                         String note = receipt.optString("review_note", "");
-                        if (!note.isEmpty()) message.append("\\n").append(note);
+                        if (!note.isEmpty()) message.append("\n").append(note);
                         message.append("\\n\\n");
                     }
 
