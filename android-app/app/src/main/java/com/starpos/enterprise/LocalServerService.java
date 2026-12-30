@@ -363,7 +363,7 @@ public class LocalServerService extends Service {
                                 String payload = payloadValue == null ? "{}"
                                     : payloadValue instanceof JSONObject ? payloadValue.toString()
                                     : String.valueOf(payloadValue);
-                                if (!eventId.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+                                if (!eventId.matches("(?i)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})")
                                     || !("product".equals(entity) || "sale".equals(entity)
                                         || "purchase".equals(entity) || "stock_adjustment".equals(entity))
                                     || entityId.isEmpty() || payload.length() > 48000
