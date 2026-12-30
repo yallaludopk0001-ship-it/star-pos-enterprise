@@ -21,7 +21,7 @@ public class ProductDatabaseHelper extends SQLiteOpenHelper {
 
     private static final String TAG = "STAR_POS_DATABASE";
     private static final String DB_NAME = "star_pos.db";
-    private static final int DB_VERSION = 12;
+    private static final int DB_VERSION = 13;
 
     private final Context appContext;
 
