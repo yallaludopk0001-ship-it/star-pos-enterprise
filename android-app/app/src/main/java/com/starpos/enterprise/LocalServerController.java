@@ -46,12 +46,22 @@ public class LocalServerController {
             Log.e(TAG, "Failed to create service intent");
             return false;
         }
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            context.startForegroundService(serviceIntent);
-        } else {
-            context.startService(serviceIntent);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                context.startForegroundService(serviceIntent);
+            } else {
+                context.startService(serviceIntent);
+            }
+            // Service startup and socket binding happen asynchronously.
+            // Returning the live socket state here races the service thread
+            // and can incorrectly report failure immediately after dispatch.
+            // This value means the start request was accepted; callers can
+            // use isRunning()/ping() to verify the actual server state.
+            return true;
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Unable to dispatch local server start request", e);
+            return false;
         }
-        return LocalServerService.isLocalServerRunning(context);
     }
 
     public static boolean stop(Context context) {
