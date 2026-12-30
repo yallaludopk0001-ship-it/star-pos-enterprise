@@ -352,6 +352,119 @@ public class AuthManager {
         return true;
     }
 
+    /**
+     * Verifies an employee against this Business device's local users table.
+     * This method deliberately does not create or save a session token:
+     * the LAN server must create the session using the REMOTE employee
+     * device ID after successful verification.
+     */
+    public LoginResult authenticateEmployeeForLan(
+        SQLiteDatabase db,
+        String username,
+        String password,
+        String remoteDeviceId,
+        long expectedBusinessId
+    ) {
+        LoginResult result = new LoginResult();
+        if (username == null || username.trim().isEmpty()
+            || password == null || password.isEmpty()
+            || remoteDeviceId == null || remoteDeviceId.trim().isEmpty()
+            || expectedBusinessId <= 0) {
+            result.message = "Enter valid employee credentials and device";
+            return result;
+        }
+
+        Cursor c = db.rawQuery(
+            "SELECT id, business_id, password_hash, salt, status, " +
+            "failed_attempts, locked_until, display_name " +
+            "FROM users WHERE username = ? AND business_id = ? LIMIT 1",
+            new String[]{username.trim(), String.valueOf(expectedBusinessId)}
+        );
+
+        long id;
+        long businessId;
+        String hash;
+        String salt;
+        String status;
+        String displayName;
+        int attempts;
+        long lockedUntil;
+        try {
+            if (!c.moveToFirst()) {
+                result.message = "Invalid username or password";
+                return result;
+            }
+            id = c.getLong(0);
+            businessId = c.getLong(1);
+            hash = c.getString(2);
+            salt = c.getString(3);
+            status = c.getString(4);
+            attempts = c.getInt(5);
+            lockedUntil = c.getLong(6);
+            displayName = c.getString(7);
+        } finally {
+            c.close();
+        }
+
+        if (!"ACTIVE".equalsIgnoreCase(status)) {
+            result.message = "Account is " + status.toLowerCase();
+            return result;
+        }
+        long now = System.currentTimeMillis();
+        if (lockedUntil > now) {
+            result.message = "Account locked. Try again in " +
+                ((lockedUntil - now) / 60000L + 1) + " minute(s).";
+            return result;
+        }
+
+        if (!PasswordHasher.verify(password, salt, hash)) {
+            int nextAttempts = attempts + 1;
+            long nextLockedUntil = 0;
+            if (nextAttempts >= MAX_ATTEMPTS) {
+                nextAttempts = 0;
+                nextLockedUntil = now + LOCK_MILLIS;
+            }
+            db.execSQL(
+                "UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?",
+                new Object[]{nextAttempts, nextLockedUntil, id}
+            );
+            db.execSQL(
+                "INSERT INTO login_attempts (username, principal_type, success, device_id, created_at) " +
+                "VALUES (?, ?, 0, ?, ?)",
+                new Object[]{username.trim(), SessionManager.PRINCIPAL_EMPLOYEE,
+                    remoteDeviceId, ActivityLogger.now()}
+            );
+            ActivityLogger.login(db, SessionManager.PRINCIPAL_EMPLOYEE,
+                id, businessId, false, username.trim());
+            result.message = nextLockedUntil > 0
+                ? "Too many attempts. Account locked for 15 minutes."
+                : "Invalid username or password";
+            return result;
+        }
+
+        db.execSQL(
+            "UPDATE users SET failed_attempts = 0, locked_until = 0, last_login_at = ? WHERE id = ?",
+            new Object[]{ActivityLogger.now(), id}
+        );
+        db.execSQL(
+            "INSERT INTO login_attempts (username, principal_type, success, device_id, created_at) " +
+            "VALUES (?, ?, 1, ?, ?)",
+            new Object[]{username.trim(), SessionManager.PRINCIPAL_EMPLOYEE,
+                remoteDeviceId, ActivityLogger.now()}
+        );
+        ActivityLogger.login(db, SessionManager.PRINCIPAL_EMPLOYEE,
+            id, businessId, true, username.trim());
+
+        result.success = true;
+        result.message = "Login successful";
+        result.principalType = SessionManager.PRINCIPAL_EMPLOYEE;
+        result.principalId = id;
+        result.businessId = businessId;
+        result.displayName = displayName == null || displayName.trim().isEmpty()
+            ? username.trim() : displayName;
+        return result;
+    }
+
     // =====================================================
     // CENTRAL SERVER SESSION (server already authenticated)
     // =====================================================
